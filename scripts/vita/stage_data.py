@@ -17,12 +17,12 @@ lists, and sends nothing.
 
 The texture pack (docs/atlas-repack.md; Radical's docs/texture-pack.md): the manifest tools/atlas-repack/pack.py
 wrote (work/texture-pack/rgba4444/manifest.bin by default) and every page it lists, and nothing else, go to the folder
-of the pack's vita.texture_pack (ux0:radical-data/t2d/texture-pack-f5), the manifest under that path's file name. The
+of the pack's vita.texture_pack (ux0:radical-data/t2d/texture-pack-f6), the manifest under that path's file name. The
 game host opens it from there (radical-game.txt's texture_pack). The manifest is read once: the pages to send are
 the ones those bytes list, the SHA-256 of those bytes is what the manifest file must still have when it is sent (and
 on green), and the pack's report.json must record that SHA-256 (manifest_sha256) and name the build the ownership check
 just passed. The manifest must pass Radical's checks (its tools/texture-pack/manifest.py makes the engine's), and be the
-format its folder names: vita.texture_pack's folder is <name>-f<N> (texture-pack-f5), and only a format N manifest is
+format its folder names: vita.texture_pack's folder is <name>-f<N> (texture-pack-f6), and only a format N manifest is
 published there, so a VPK always finds a pack its host reads (docs/vita.md, "One folder per manifest format"). Each page
 is checked as Radical checks it: a regular file in the manifest's folder, opened once, its size on that handle and its
 SHA-256 the manifest's, and an LZ4 block decoded to exactly the page's texels. Otherwise nothing is sent: the pack is
@@ -54,7 +54,7 @@ Nothing goes into a repository. The game folder is only read. green is shared: t
 no instance's run deletes.
 
 On a PS Vita console (--console HOST, the console's address, with no default): the same destinations
-(ux0:radical-data/t2d/Data, ux0:radical-data/typetrees, ux0:radical-data/t2d/texture-pack-f5), the same checks, over
+(ux0:radical-data/t2d/Data, ux0:radical-data/typetrees, ux0:radical-data/t2d/texture-pack-f6), the same checks, over
 vitacompanion's FTP, with Radical's console tools (tools/vita-console: device.py and its console agent).
 - The host and its lock: Radical's device.py drives only 192.168.1.139 and binds it to its own lock file
   (~/.t3/vita-device.lock); 192.168.1.151, or a typo, stops this before any lock is taken. Each part (the data, the
@@ -236,7 +236,7 @@ ENDPOINT = re.compile(r"[A-Za-z0-9_.-]+-f([1-9][0-9]*)")
 
 
 def endpoint_format(remote):
-    """The manifest format a texture pack folder is for: N for a folder named <name>-f<N> (texture-pack-f5), else None.
+    """The manifest format a texture pack folder is for: N for a folder named <name>-f<N> (texture-pack-f6), else None.
     A VPK names one folder (its radical-game.txt's texture_pack, from vita.texture_pack), and only a manifest of that
     folder's format is ever published there, so a VPK finds a pack its host reads even after a newer format is staged
     for a newer VPK, which names a folder of its own. A folder with no format in its name (texture-pack, which held
@@ -269,7 +269,8 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
     before upload: opened once, its size on that handle the stored size the manifest gives, its SHA-256 the
     manifest's, and an LZ4 page's block decoded to exactly the page's texels (the lz4 package is needed for that). The
     pack's report.json (tools/atlas-repack/pack.py) must record that manifest SHA-256 and name build_name, the build
-    the ownership check passed."""
+    the ownership check passed; from format 6 it must also hold source_identity, each source's size, SHA-256 and
+    XXH3-128 recomputed from the game's bytes, which must be the manifest's source records (check_source_proof)."""
     manifest_path = Path(manifest_path)
     if not manifest_path.is_file():
         sys.exit(f"no texture pack at {manifest_path}: build it with python -I -B tools/atlas-repack/pack.py "
@@ -294,6 +295,17 @@ def texture_pack_files(manifest_path, name, build_name, fmt=None):
     if report.get("manifest_sha256") != digest:
         sys.exit(f"texture pack {folder}: its report.json records manifest SHA-256 {report.get('manifest_sha256')!r}, "
                  f"the manifest is {digest}: the two aren't one build of the pack; rebuild it")
+    # From format 6 the engine identifies a source by its size and XXH3-128 alone, so a record with another's would
+    # give an atlas the other's pages. The pack must show those were recomputed from the game's own bytes and are the
+    # manifest's records (pack.py's source_identity, Radical's check_source_proof).
+    try:
+        fmt6 = tp_manifest.version_of(data) >= 6
+        why = tp_manifest.check_source_proof(data, report.get("source_identity")) if fmt6 else None
+    except (ValueError, struct.error, UnicodeDecodeError) as e:
+        sys.exit(f"{m}: not a texture pack manifest Radical's tools read: {e}")
+    if why:
+        sys.exit(f"texture pack {folder}: format 6, and its report.json doesn't show each source's size, SHA-256 and "
+                 f"XXH3-128 were checked against the game's bytes ({why}); rebuild it with tools/atlas-repack/pack.py")
     try:
         version = tp_manifest.version_of(data)
         pages, _, sources = tp_manifest.read(data)
@@ -753,7 +765,7 @@ def main(argv=None):
     pack_format = endpoint_format(pack_remote) if stage_pack else None
     if stage_pack and pack_format is None:
         sys.exit(f"the pack's vita.texture_pack {pack.vita.texture_pack} names no manifest format: its folder must be "
-                 "<name>-f<format> (texture-pack-f5), so a VPK built for it always finds a pack of the format its host "
+                 "<name>-f<format> (texture-pack-f6), so a VPK built for it always finds a pack of the format its host "
                  "reads (docs/vita.md, \"One folder per manifest format\"); nothing was read or sent")
     try:
         checked = build.check_game(game, pack)
@@ -766,7 +778,7 @@ def main(argv=None):
             sys.exit(f"no {s}; run Radical's tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
     # The pack is checked whole (its format, every page as the engine reads it) before anything is sent, to green or
     # to a console (console_send publishes it with Radical's device.publish, and --keep prunes with device.prune, per
-    # folder: texture-pack-f5's versions are texture-pack-f5.v-..., apart from texture-pack's).
+    # folder: texture-pack-f6's versions are texture-pack-f6.v-..., apart from texture-pack's).
     if stage_pack:
         files, want = texture_pack_files(a.texture_pack, pack_name, checked.build, pack_format)
     root = build.install_root(game)

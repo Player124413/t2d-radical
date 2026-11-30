@@ -165,8 +165,9 @@ class Manifest(unittest.TestCase):
         self.assertEqual([name for name, *_ in got_pages], [pack.page_name(p) for p in range(len(pages))])
         self.assertEqual(got_passes, PASSES)
         self.assertEqual(len(got_packs), 1)
-        size, digest, w, h, edge, frames = got_packs[0]
-        self.assertEqual((size, digest, w, h, edge), (100, pack.sha256(bytes([0]) * 100), S, S, pack.EDGE_REPEAT))
+        size, digest, xxh3, w, h, edge, frames = got_packs[0]
+        self.assertEqual((size, digest, xxh3, w, h, edge),
+                         (100, pack.sha256(bytes([0]) * 100), pack.xxh3_128_bytes(bytes([0]) * 100), S, S, pack.EDGE_REPEAT))
         self.assertEqual(sorted(f[:4] for f in frames), sorted((r['x'], r['y'], r['w'], r['h']) for r in rects))
         self.assertTrue(all(f[5] == 1 for f in frames))
         # Groups: one per scene set, each listing the pages that hold its rects.
@@ -175,6 +176,32 @@ class Manifest(unittest.TestCase):
             want.setdefault(r['key'], set()).add(r['page'])
         self.assertEqual(sorted(tuple(ps) for _name, ps in got_groups), sorted(tuple(sorted(ps)) for ps in want.values()))
         self.assertTrue(all(name.startswith('set-') for name, _ in got_groups))
+
+    def test_source_identity(self):
+        """report.json's source_identity (radical#37's review, finding 2): each source's size, SHA-256 and XXH3-128
+        recomputed from the game's bytes must be the manifest's; the stager refuses a format 6 pack without it."""
+        decoded, rects = synthetic(seed=4, packs=2, rects=5)
+        out = fresh('identity')
+        write(out, decoded, rects, 'rgba4444')
+        data = (out / pack.MANIFEST).read_bytes()
+        pngs = {k: bytes([k]) * 100 for k in decoded}
+        tp = pack.radical_manifest(None)
+        proof = pack.source_identity(tp, data, pngs)
+        self.assertEqual([s['xxh3'] for s in proof['sources']], [pack.xxh3_128_bytes(pngs[k]).hex() for k in (0, 1)])
+        self.assertIsNone(tp.check_source_proof(data, proof))
+        # The game's bytes are not the records': two sources of one size whose records were swapped.
+        with self.assertRaises(SystemExit) as e:
+            pack.source_identity(tp, data, {0: pngs[1], 1: pngs[0]})
+        self.assertIn('source 0', str(e.exception.code))
+        # A pack reused only with its proof.
+        inputs = Reuse().inputs()
+        report = {'build': inputs['build'], 'inputs': inputs, 'manifest_sha256': hashlib.sha256(data).hexdigest(),
+                  'check': {'rects': 10, 'mismatched': 0}}
+        (out / 'report.json').write_text(json.dumps(report), encoding='utf-8')
+        self.assertIn('no record of the source check', pack.reusable(out, inputs, tp))
+        report['source_identity'] = proof
+        (out / 'report.json').write_text(json.dumps(report), encoding='utf-8')
+        self.assertIsNone(pack.reusable(out, inputs, tp))
 
     def test_groups_by_kind(self):
         decoded, _ = synthetic(seed=4, packs=1, rects=0)
