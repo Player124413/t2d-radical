@@ -1,0 +1,579 @@
+"""Tests for the T2D browser VPK builder (web/builder.py, scripts/vita/stage_web.py).
+
+No game files are needed: synthetic SerializedFile texture packs, synthetic frame tables, synthetic
+verified VPKs, and clean-import checks test every stage, including byte-for-byte identity with pack.py.
+"""
+
+import gzip
+import hashlib
+import io
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'scripts'))
+sys.path.insert(0, str(REPO / 'tools'))
+sys.path.insert(0, str(REPO / 'tools' / 'atlas-repack'))
+
+import locate  # noqa: E402
+RADICAL = locate.radical(exe=False, needs=('pipeline', 'vita_target', 'texture_pack', 'web_builder'))
+sys.path.insert(0, str(RADICAL / 'tools' / 'texture-pack'))
+sys.path.insert(0, str(RADICAL / 'tools' / 'web-builder'))
+sys.path.insert(0, str(REPO / 'web'))
+sys.path.insert(0, str(REPO / 'scripts' / 'vita'))
+
+import builder  # noqa: E402
+import export_base  # noqa: E402
+import manifest as tp_manifest  # noqa: E402
+import pack as pack_mod  # noqa: E402
+import programs as programs_mod  # noqa: E402
+import stage_web  # noqa: E402
+
+# Radical's tools/recovered/pack.py under a distinct handle (pack_mod is tools/atlas-repack/pack.py)
+import importlib.util  # noqa: E402
+_rp_spec = importlib.util.spec_from_file_location('radical_recovered_pack', RADICAL / 'tools' / 'recovered' / 'pack.py')
+_rp_mod = importlib.util.module_from_spec(_rp_spec)
+_rp_spec.loader.exec_module(_rp_mod)
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _make_sfo(entries):
+    keys = bytearray()
+    datas = bytearray()
+    index = bytearray()
+    for key, val in entries:
+        k_off = len(keys)
+        keys += key.encode('ascii') + b'\x00'
+        raw = val.encode('utf-8') + b'\x00'
+        max_len = (len(raw) + 3) & ~3
+        d_off = len(datas)
+        datas += raw.ljust(max_len, b'\x00')
+        index += struct.pack('<HHIII', k_off, 0x0204, len(raw), max_len, d_off)
+    while len(keys) & 3:
+        keys += b'\x00'
+    key_off = 20 + len(index)
+    data_off = key_off + len(keys)
+    head = struct.pack('<4sIIII', b'\x00PSF', 0x00000101, key_off, data_off, len(entries))
+    return bytes(head + index + keys + datas)
+
+
+def _make_serialized_text_assets(assets):
+    """Builds a minimal Unity SerializedFile v22 containing TextAsset (class 49) blobs."""
+    obj_blobs = []
+    for name, blob in assets:
+        nb = name.encode('utf-8')
+        pad_n = (-len(nb)) & 3
+        pad_b = (-len(blob)) & 3
+        obj = struct.pack('<i', len(nb)) + nb + b'\0' * pad_n + struct.pack('<i', len(blob)) + blob + b'\0' * pad_b
+        obj_blobs.append(obj)
+
+    meta = bytearray()
+    meta += b'6000.0.60f1\0'
+    meta += struct.pack('<i', 19)
+    meta += b'\0'
+    meta += struct.pack('<i', 1)
+    meta += struct.pack('<i', 49) + b'\0' + struct.pack('<H', 0xFFFF) + b'\0' * 16
+    meta += struct.pack('<i', len(obj_blobs))
+    offset = 0
+    for idx, obj in enumerate(obj_blobs, start=1):
+        while len(meta) & 3:
+            meta += b'\0'
+        meta += struct.pack('<qQIi', idx, offset, len(obj), 0)
+        offset += len(obj)
+
+    data_offset = 48 + len(meta)
+    data = b''.join(obj_blobs)
+    file_size = data_offset + len(data)
+    head = bytearray(48)
+    struct.pack_into('>I', head, 8, 22)
+    head[16] = 0
+    struct.pack_into('>IQQ', head, 20, len(meta), file_size, data_offset)
+    return bytes(head) + bytes(meta) + data
+
+
+def _make_png(w, h, seed):
+    rng = np.random.default_rng(seed)
+    arr = rng.integers(0, 256, size=(h, w, 4), dtype=np.uint8)
+    arr[4:h - 4, 4:w - 4, 3] = 255
+    buf = io.BytesIO()
+    Image.fromarray(arr, 'RGBA').save(buf, format='PNG')
+    return buf.getvalue(), arr
+
+
+def _pinned_passes(build_name='Steam build 24040403'):
+    pinned = programs_mod.PINNED[build_name]
+    pinned_cg = programs_mod.PINNED_CG[build_name]
+    return [
+        (bytes.fromhex(pinned[n][0]), bytes.fromhex(pinned[n][1]),
+         bytes.fromhex(pinned_cg[n][0]), bytes.fromhex(pinned_cg[n][1]), kind, mask, prop)
+        for n, kind, mask, prop in programs_mod.DECLARED
+    ]
+
+
+class WebBuilderTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='t2d-web-test-'))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_builder_imports_without_dnfile_or_cli_modules(self):
+        """Reproduces Pyodide's package environment (no dnfile, no frametable/il/provenance/programs)."""
+        code = (
+            'import sys\n'
+            'for blocked in ("dnfile", "frametable", "il", "provenance", "programs"):\n'
+            '    sys.modules[blocked] = None\n'
+            f'sys.path[:0] = {[str(REPO / "web"), str(REPO / "tools"), str(REPO / "tools" / "atlas-repack"), str(RADICAL / "tools" / "texture-pack"), str(RADICAL / "tools" / "web-builder")]!r}\n'
+            'import builder\n'
+            'assert hasattr(builder, "inspect") and hasattr(builder, "build")\n'
+        )
+        r = subprocess.run([sys.executable, '-I', '-B', '-c', code], capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_inspect_accepts_and_rejects(self):
+        bin_path = self.tmp / 'GameAssembly.dll'
+        meta_path = self.tmp / 'global-metadata.dat'
+        bin_bytes = b'FAKE-GAME-ASSEMBLY'
+        meta_bytes = b'FAKE-METADATA'
+        bin_path.write_bytes(bin_bytes)
+        meta_path.write_bytes(meta_bytes)
+
+        gp = self.tmp / 'game-pack.json'
+        gp.write_text(json.dumps({
+            'game': {
+                'builds': [{
+                    'name': 'Synthetic build 1',
+                    'binary': _sha(bin_bytes),
+                    'metadata': _sha(meta_bytes),
+                }]
+            }
+        }), encoding='utf-8')
+
+        ok = builder.inspect(str(bin_path), str(meta_path), str(gp))
+        self.assertTrue(ok['ok'])
+        self.assertEqual(ok['build'], 'Synthetic build 1')
+
+        bin_path.write_bytes(b'WRONG-BINARY')
+        bad = builder.inspect(str(bin_path), str(meta_path), str(gp))
+        self.assertFalse(bad['ok'])
+        self.assertIn('not a supported build', bad['error'])
+
+        bin_path.unlink()
+        missing = builder.inspect(str(bin_path), str(meta_path), str(gp))
+        self.assertFalse(missing['ok'])
+        self.assertIn('GameAssembly.dll', missing['error'])
+
+    def test_open_pages_zero_and_negative(self):
+        """Regression test for Codex finding #5: open_pages=0 must not self-evict or crash."""
+        rng = np.random.default_rng(7)
+        arr = rng.integers(0, 256, size=(32, 32, 4), dtype=np.uint8)
+        src_u16 = builder._quantize4_u16_bottom_first(arr)
+        src_ref = pack_mod.page_values(arr, 'rgba4444')
+        rects_lean = [
+            {'k': 0, 'x': 0, 'y': 0, 'w': 14, 'h': 14, 'key': (1, (0,)), 'scenes': {0}},
+            {'k': 0, 'x': 16, 'y': 0, 'w': 14, 'h': 14, 'key': (1, (0,)), 'scenes': {0}},
+            {'k': 0, 'x': 0, 'y': 16, 'w': 14, 'h': 14, 'key': (1, (1,)), 'scenes': {1}},
+        ]
+        rects_ref = [dict(r) for r in rects_lean]
+
+        pages_lean = builder.pack_rgba4444_lean(rects_lean, {0: src_u16}, page=16, border=1, open_pages=0, codec='none')
+        pages_ref = pack_mod.pack(rects_ref, {0: src_ref}, page=16, border=1, open_pages=0)
+        self.assertEqual(len(pages_lean), len(pages_ref))
+        for pl, pr in zip(pages_lean, pages_ref):
+            self.assertEqual((pl.w, pl.h), (pr.w, pr.h))
+            self.assertEqual(pl.stored, pack_mod.encode_values(pr.vals, 'rgba4444'))
+
+        with self.assertRaises(ValueError):
+            builder.pack_rgba4444_lean(rects_lean, {0: src_u16}, page=16, border=1, open_pages=-1)
+
+    def test_build_matches_pack_py_byte_for_byte_and_makes_livearea(self):
+        pack_size = 128
+        png0, arr0 = _make_png(pack_size, pack_size, seed=11)
+        png1, arr1 = _make_png(pack_size, pack_size, seed=22)
+
+        res_assets = self.tmp / 'resources.assets'
+        res_assets.write_bytes(_make_serialized_text_assets([
+            ('TexturePack0', png0),
+            ('TexturePack1', png1),
+            ('unrelated', b'hello'),
+        ]))
+
+        table = {
+            'rows': 6,
+            'pack_size': pack_size,
+            'constants': {
+                'IMAGE_HIGH_T800_ARRAY_3': 1,
+                'IMAGE_TITLE_BACKGROUND_TOP': 2,
+                'IMAGE_TITLE_BACKGROUND_BOTTOM': 3,
+                'IMAGE_TITLE_FIRE': 4,
+                'IMAGE_T2D_NO_FATE_LOGO': 5,
+                'IMAGE_FONT_JP': 6,
+            },
+            'images': [
+                {
+                    'row': 0, 'id': 1, 'name': 'IMAGE_HIGH_T800_ARRAY_3',
+                    'width': 96, 'height': 96, 'sfw': 96, 'sfh': 96,
+                    'frames': [{'pack': 0, 'x': 0, 'y': 0, 'w': 96, 'h': 96, 'ox': 0, 'oy': 0}],
+                },
+                {
+                    'row': 1, 'id': 2, 'name': 'IMAGE_TITLE_BACKGROUND_TOP',
+                    'width': 64, 'height': 32, 'sfw': 64, 'sfh': 32,
+                    'frames': [{'pack': 0, 'x': 32, 'y': 96, 'w': 64, 'h': 32, 'ox': 0, 'oy': 0}],
+                },
+                {
+                    'row': 2, 'id': 3, 'name': 'IMAGE_TITLE_BACKGROUND_BOTTOM',
+                    'width': 64, 'height': 32, 'sfw': 64, 'sfh': 32,
+                    'frames': [{'pack': 1, 'x': 0, 'y': 0, 'w': 64, 'h': 32, 'ox': 0, 'oy': 0}],
+                },
+                {
+                    'row': 3, 'id': 4, 'name': 'IMAGE_TITLE_FIRE',
+                    'width': 64, 'height': 24, 'sfw': 64, 'sfh': 24,
+                    'frames': [{'pack': 1, 'x': 0, 'y': 32, 'w': 64, 'h': 24, 'ox': 0, 'oy': 0}],
+                },
+                {
+                    'row': 4, 'id': 5, 'name': 'IMAGE_T2D_NO_FATE_LOGO',
+                    'width': 80, 'height': 20, 'sfw': 80, 'sfh': 20,
+                    'frames': [{'pack': 1, 'x': 16, 'y': 64, 'w': 80, 'h': 20, 'ox': 0, 'oy': 0}],
+                },
+                {
+                    'row': 5, 'id': 6, 'name': 'IMAGE_FONT_JP',
+                    'width': 24, 'height': 24, 'sfw': 24, 'sfh': 24,
+                    'frames': [{'pack': 1, 'x': 96, 'y': 96, 'w': 24, 'h': 24, 'ox': 0, 'oy': 0}],
+                },
+            ],
+            'gaps': {},
+            'problems': [],
+        }
+        scenes_json = {
+            'scenes': [
+                {'name': 'Title', 'keys': ['app:Title']},
+                {'name': 'Level1', 'keys': ['level:11']},
+                {'name': 'Level2', 'keys': ['level:12']},
+            ],
+            'images': {
+                'IMAGE_HIGH_T800_ARRAY_3': [0, 1, 2],
+                'IMAGE_TITLE_BACKGROUND_TOP': [0],
+                'IMAGE_TITLE_BACKGROUND_BOTTOM': [0, 1],
+                'IMAGE_TITLE_FIRE': [1],
+                'IMAGE_T2D_NO_FATE_LOGO': [2],
+            },
+        }
+        build_name = 'Steam build 24040403'
+        passes = _pinned_passes(build_name)
+
+        base_dir = self.tmp / 'base'
+        base_dir.mkdir()
+        with gzip.open(base_dir / 'frametable.json.gz', 'wb') as gz:
+            gz.write(json.dumps(table).encode('utf-8'))
+        (base_dir / 'scenes.json').write_text(json.dumps(scenes_json), encoding='utf-8')
+        (base_dir / 'passes.json').write_text(
+            json.dumps(stage_web.serialize_passes(build_name, passes, radical_sources='f' * 64)), encoding='utf-8'
+        )
+
+        # Mismatched expected_radical_sources must be rejected by builder.build().
+        with self.assertRaises(ValueError):
+            builder.build(
+                str(res_assets),
+                str(base_dir),
+                str(self.tmp / 'bad-rs'),
+                build_name,
+                log=lambda *_a: None,
+                expected_radical_sources='0' * 64,
+            )
+
+        web_out = self.tmp / 'web-out'
+        summary = builder.build(
+            str(res_assets),
+            str(base_dir),
+            str(web_out),
+            build_name,
+            log=lambda *_a: None,
+            page=64,
+            border=1,
+            open_pages=2,
+            global_frac=0.5,
+            codec='lz4',
+            how='groups',
+            expected_radical_sources='f' * 64,
+        )
+        self.assertGreater(summary['pages'], 0)
+        self.assertEqual(summary['rects'], 6)
+
+        ref_out = self.tmp / 'ref-out'
+        ref_out.mkdir()
+        decoded = {0: arr0, 1: arr1}
+        pngs = {0: png0, 1: png1}
+        use, _ = pack_mod.scene_use(table, scenes_json)
+        rects = []
+        for im in table['images']:
+            for f in im['frames']:
+                r = {'k': f['pack'], 'x': f['x'], 'y': f['y'], 'w': f['w'], 'h': f['h'],
+                     'scenes': set(use.get(im['row'], ())), 'names': {im['name']}}
+                r['key'] = pack_mod.group_key(r['scenes'], im['name'], len(scenes_json['scenes']), 0.5)
+                rects.append(r)
+        scene_keys = [sc['keys'] for sc in scenes_json['scenes']]
+        pack_mod.write_pack(ref_out, rects, decoded, pngs, 'rgba4444', 64, 1, passes, open_pages=2,
+                            codec='lz4', how='groups', scene_keys=scene_keys)
+
+        self.assertEqual((web_out / 'pages.bin').read_bytes(), (ref_out / 'pages.bin').read_bytes())
+        self.assertEqual((web_out / 'manifest.bin').read_bytes(), (ref_out / 'manifest.bin').read_bytes())
+
+        bad = tp_manifest.verify_pack(web_out, (web_out / 'manifest.bin').read_bytes(), tp_manifest.lz4_decoder())
+        self.assertEqual(bad, [])
+
+        for fname, (w, h, has_trns) in {
+            'icon0.png': (128, 128, False),
+            'bg0.png': (840, 500, False),
+            'startup.png': (280, 158, True),
+            'pic0.png': (960, 544, False),
+        }.items():
+            with Image.open(web_out / fname) as im:
+                self.assertEqual(im.size, (w, h), fname)
+                self.assertEqual(im.mode, 'P', fname)
+                if has_trns:
+                    self.assertIn('transparency', im.info, fname)
+
+    def _make_fake_repo_and_vpk(self, build_name='Steam build 24040403', backend='il2cpp'):
+        fake_repo = self.tmp / f'repo-{backend}'
+        (fake_repo / 'work').mkdir(parents=True)
+        shutil.copytree(REPO / 'web', fake_repo / 'web', ignore=shutil.ignore_patterns('base', '__pycache__'))
+        shutil.copytree(REPO / 'tools', fake_repo / 'tools', ignore=shutil.ignore_patterns('__pycache__'))
+        pack_dir = fake_repo / 'recovered'
+        pack_dir.mkdir()
+        gp = {
+            'format': 1,
+            'name': 't2d',
+            'game': {
+                'binary': 'GameAssembly.dll',
+                'metadata': 'Terminator 2D NO FATE_Data/il2cpp_data/Metadata/global-metadata.dat',
+                'builds': [{'name': build_name, 'binary': 'a' * 64, 'metadata': 'b' * 64}],
+            },
+            'vita': {
+                'title_id': 'TNFR00001',
+                'title': 'T2D: NO FATE (Radical)',
+                'data': 'ux0:radical-data/t2d/Data',
+                'platform': 'WindowsPlayer',
+                'texture_pack': 'ux0:radical-data/t2d/texture-pack-f8/manifest.bin',
+            },
+            'assemblies': [{'name': 'Assembly-CSharp'}],
+        }
+        (pack_dir / 'game-pack.json').write_text(json.dumps(gp), encoding='utf-8')
+        loaded = _rp_mod.load(str(pack_dir))
+
+        rec_dir = fake_repo / 'work' / 'recovered' / 'rewind'
+        rec_dir.mkdir(parents=True)
+        rec_path = rec_dir / 'provenance.json'
+        rec_bytes = b'{"stage":"recover"}'
+        rec_path.write_bytes(rec_bytes)
+        rec_sha = _sha(rec_bytes)
+
+        pkg_name = 'armv7-dn2cpp' if backend == 'dn2cpp' else 'armv7'
+        pkg_dir = fake_repo / 'work' / 'recovered-build' / pkg_name
+        vpk_dir = pkg_dir / 'vpk'
+        vpk_dir.mkdir(parents=True)
+        bi = {
+            'pack': loaded.name,
+            'pack_digest': loaded.digest,
+            'game_build': build_name,
+            'arch': 'armv7',
+            'config': 'Release',
+            'backend': backend,
+            'vita': {'title_id': 'TNFR00001', 'title': 'T2D: NO FATE (Radical)', 'platform': 'WindowsPlayer'},
+            'provenance': {'recover': rec_sha},
+        }
+        bi_bytes = json.dumps(bi).encode('utf-8')
+        (pkg_dir / 'build-info.json').write_bytes(bi_bytes)
+
+        pkg_rec = {
+            'format': 1,
+            'stage': 'package',
+            'arch': 'armv7',
+            'config': 'Release',
+            'backend': backend,
+            'pack': {'name': loaded.name, 'digest': loaded.digest},
+            'outputs': {'build-info.json': _sha(bi_bytes)},
+        }
+        pkg_rec_bytes = json.dumps(pkg_rec).encode('utf-8')
+        (pkg_dir / 'provenance.json').write_bytes(pkg_rec_bytes)
+
+        vpk_path = vpk_dir / 'radical_vita_game.vpk'
+        with zipfile.ZipFile(vpk_path, 'w') as zf:
+            zf.writestr('eboot.bin', b'EBOOT')
+            zf.writestr('sce_sys/param.sfo', _make_sfo([('TITLE_ID', 'TNFR00001'), ('TITLE', 'T2D')]))
+            if backend == 'il2cpp':
+                zf.writestr('il2cpp_data/Metadata/global-metadata.dat', b'META')
+                zf.writestr('il2cpp_data/Resources/mscorlib.dll-resources.dat', b'RES')
+        vpk_rec = {
+            'format': 1,
+            'stage': 'vpk',
+            'arch': 'armv7',
+            'config': 'Release',
+            'backend': backend,
+            'pack': {'name': loaded.name, 'digest': loaded.digest},
+            'after': _sha(pkg_rec_bytes),
+            'toolchain': {'radical_sources': 'e' * 64},
+            'outputs': {'radical_vita_game.vpk': _sha(vpk_path.read_bytes())},
+            'vita_build': {'title_id': 'TNFR00001'},
+        }
+        (vpk_dir / 'provenance.json').write_text(json.dumps(vpk_rec), encoding='utf-8')
+
+        schemas = self.tmp / f'typetrees-{backend}'
+        schemas.mkdir()
+        (schemas / '6000.0.60f1.bin').write_bytes(b'SCHEMA60')
+        (schemas / '6000.0.51f1.bin').write_bytes(b'SCHEMA51')
+        scenes = self.tmp / f'scenes-{backend}.json'
+        scenes.write_text('{"scenes": [], "images": {}}', encoding='utf-8')
+        return fake_repo, vpk_path, rec_path, schemas, scenes
+
+    def test_stage_site_safety_provenance_and_manifest(self):
+        build_name = 'Steam build 24040403'
+        fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name)
+        passes = _pinned_passes(build_name)
+        rec_sha = _sha(rec_path.read_bytes())
+
+        orig_read = stage_web.frametable.read
+        stage_web.frametable.read = lambda _data, log=None: {
+            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
+        }
+        try:
+            # 1. --out work must be refused WITHOUT deleting work/ (Codex finding #2).
+            with self.assertRaises(export_base.ExportError):
+                stage_web.stage_site(
+                    fake_repo / 'work', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
+                    recover_record_sha256=rec_sha,
+                )
+            self.assertTrue(vpk_path.is_file())
+
+            # 2. Missing recover_record_sha256 must be refused.
+            with self.assertRaises(export_base.ExportError):
+                stage_web.stage_site(
+                    fake_repo / 'work' / 'web-site', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
+                    recover_record_sha256=None,
+                )
+
+            # 3. Recover provenance mismatch must be refused even if rec_path on disk matches VPK (TOCTOU fix).
+            with self.assertRaises(export_base.ExportError):
+                stage_web.stage_site(
+                    fake_repo / 'work' / 'web-site', vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                    RADICAL, version='t1', repo=fake_repo, require_current_radical=False,
+                    recover_record_sha256='0' * 64,
+                )
+
+            # 4. Clean staging succeeds and populates every URL worker.js + app.js fetch.
+            site = fake_repo / 'work' / 'web-site'
+            info = stage_web.stage_site(
+                site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                RADICAL, version='test-1', repo=fake_repo, require_current_radical=False,
+                recover_record_sha256=rec_sha,
+            )
+        finally:
+            stage_web.frametable.read = orig_read
+
+        self.assertEqual(info['title_id'], 'TNFR00001')
+        self.assertEqual(info['passes'], len(passes))
+        must_exist = [
+            'index.html',
+            '.nojekyll',
+            'web/index.html',
+            'web/style.css',
+            'web/app.js',
+            'web/worker.js',
+            'web/worker_helpers.js',
+            'web/zip_stream.js',
+            'web/builder.py',
+            'web/favicon.svg',
+            'web/favicon-rec.svg',
+            'livearea/template.xml',
+            'recovered/game-pack.json',
+            'tools/port.py',
+            'tools/atlas-repack/packs.py',
+            'tools/atlas-repack/pack.py',
+            'tools/texture-pack/manifest.py',
+            'tools/web-builder/livearea.py',
+            'web/base/eboot.bin',
+            'web/base/param.sfo',
+            'web/base/template.xml',
+            'web/base/radical-game.txt',
+            'web/base/base-manifest.json',
+            'web/base/passes.json',
+            'web/base/il2cpp_data/Metadata/global-metadata.dat',
+            'web/base/il2cpp_data/Resources/mscorlib.dll-resources.dat',
+            'web/base/frametable.json.gz',
+            'web/base/scenes.json',
+            'web/base/typetrees/6000.0.60f1.bin',
+            'web/base/typetrees/6000.0.51f1.bin',
+            'web/base/version.txt',
+        ]
+        for rel in must_exist:
+            self.assertTrue((site / rel).is_file(), f'missing staged file: {rel}')
+
+        # Verify base-manifest.json covers every base file (including T2D metadata & template.xml) with accurate hashes.
+        manifest_doc = json.loads((site / 'web' / 'base' / 'base-manifest.json').read_text(encoding='utf-8'))
+        by_path = {e['path']: e for e in manifest_doc['files']}
+        for rel in (
+            'eboot.bin', 'param.sfo', 'template.xml', 'radical-game.txt',
+            'il2cpp_data/Metadata/global-metadata.dat', 'il2cpp_data/Resources/mscorlib.dll-resources.dat',
+            'typetrees/6000.0.60f1.bin', 'typetrees/6000.0.51f1.bin',
+            'frametable.json.gz', 'scenes.json', 'passes.json',
+        ):
+            self.assertIn(rel, by_path, f'base-manifest.json missing {rel}')
+            raw = (site / 'web' / 'base' / rel).read_bytes()
+            self.assertEqual(by_path[rel]['size'], len(raw), rel)
+            self.assertEqual(by_path[rel]['sha256'], _sha(raw), rel)
+
+        # CLI-only modules must NOT be shipped into the browser site.
+        for cli_only in ('tools/atlas-repack/il.py', 'tools/atlas-repack/frametable.py'):
+            self.assertFalse((site / cli_only).exists(), f'CLI-only script should not be staged: {cli_only}')
+
+    def test_stage_site_dn2cpp_zero_unity(self):
+        build_name = 'Steam build 24040403'
+        fake_repo, vpk_path, rec_path, schemas, scenes = self._make_fake_repo_and_vpk(build_name, backend='dn2cpp')
+        passes = _pinned_passes(build_name)
+        rec_sha = _sha(rec_path.read_bytes())
+
+        orig_read = stage_web.frametable.read
+        stage_web.frametable.read = lambda _data, log=None: {
+            'rows': 0, 'pack_size': 4096, 'images': [], 'constants': {}, 'gaps': {}, 'problems': [],
+        }
+        try:
+            site = fake_repo / 'work' / 'web-site'
+            info = stage_web.stage_site(
+                site, vpk_path, b'ASM', rec_path, build_name, passes, scenes, schemas,
+                RADICAL, version='dn2cpp-1', repo=fake_repo, require_current_radical=False,
+                recover_record_sha256=rec_sha,
+            )
+        finally:
+            stage_web.frametable.read = orig_read
+
+        self.assertEqual(info['aot_backend'], 'dn2cpp')
+        self.assertFalse((site / 'web' / 'base' / 'il2cpp_data').exists())
+        manifest_doc = json.loads((site / 'web' / 'base' / 'base-manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest_doc['aot_backend'], 'dn2cpp')
+        by_path = {e['path']: e for e in manifest_doc['files']}
+        self.assertFalse(any(p.startswith('il2cpp_data/') for p in by_path))
+        for rel in (
+            'eboot.bin', 'param.sfo', 'template.xml', 'radical-game.txt',
+            'typetrees/6000.0.60f1.bin', 'typetrees/6000.0.51f1.bin',
+            'frametable.json.gz', 'scenes.json', 'passes.json',
+        ):
+            self.assertIn(rel, by_path, f'base-manifest.json missing {rel}')
+
+
+if __name__ == '__main__':
+    unittest.main()

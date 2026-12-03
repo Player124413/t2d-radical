@@ -63,6 +63,15 @@ class Options(unittest.TestCase):
         a, rest = b.call_args[0]
         self.assertEqual((a.stages, a.no_stage, rest), (["link", "vpk"], True, ["--vita-jobs", "4"]))
 
+    def test_backend_dn2cpp_option_and_vpk_path(self):
+        self.refused(["vpk", "--", "--backend", "dn2cpp"], "are this wrapper's")
+        with mock.patch.object(vita_build, "build") as b:
+            vita_build.main(["--backend", "dn2cpp", "--no-stage", "vpk"])
+        a, _rest = b.call_args[0]
+        self.assertEqual(a.backend, "dn2cpp")
+        self.assertTrue(str(vita_build.vpk_path("dn2cpp")).replace("\\", "/").endswith("armv7-dn2cpp/vpk/radical_vita_game.vpk"))
+        self.assertEqual(vita_build.vpk_path("il2cpp"), vita_build.VPK)
+
 
 class PackCommand(unittest.TestCase):
     def test_reuse_and_radical(self):
@@ -97,6 +106,44 @@ class PackCommand(unittest.TestCase):
                         mock.patch.object(vita_build.subprocess, "run", return_value=mock.Mock(returncode=0)):
                     vita_build.build(a, [])
                 loc.assert_called_once_with(needs=("pipeline", "vita_target", "texture_pack"), exe=False)
+
+    def test_build_forwards_dn2cpp_backend_and_checks_radical_support(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            rad = Path(td)
+            bdir = rad / "tools" / "recovered"
+            bdir.mkdir(parents=True)
+            # Without --backend in Radical's build.py, --backend dn2cpp is refused clearly.
+            (bdir / "build.py").write_text("ap.add_argument('--arch')\n", encoding="utf-8")
+            a = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True,
+                                              no_texture_pack=False, backend="dn2cpp")
+            with mock.patch.object(vita_build.locate, "radical", return_value=rad):
+                with self.assertRaises(SystemExit) as ctx:
+                    vita_build.build(a, [])
+            self.assertIn("--backend dn2cpp", str(ctx.exception.code))
+
+            # With --backend supported in Radical's build.py, build() forwards --backend dn2cpp.
+            (bdir / "build.py").write_text("ap.add_argument('--arch')\nap.add_argument('--backend')\n", encoding="utf-8")
+            calls = []
+            with mock.patch.object(vita_build.locate, "radical", return_value=rad), \
+                    mock.patch.object(vita_build.subprocess, "run",
+                                      side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+                vita_build.build(a, ["--vita-jobs", "4"])
+            self.assertEqual(len(calls), 1)
+            cmd = calls[0]
+            self.assertIn("--arch", cmd)
+            self.assertEqual(cmd[cmd.index("--backend") + 1], "dn2cpp")
+            self.assertEqual(cmd[-3:], ["vpk", "--vita-jobs", "4"])
+
+            # Default il2cpp omits --backend.
+            calls.clear()
+            a_il2 = vita_build.argparse.Namespace(game=None, stages=["vpk"], no_stage=True,
+                                                  no_texture_pack=False, backend="il2cpp")
+            with mock.patch.object(vita_build.locate, "radical", return_value=rad), \
+                    mock.patch.object(vita_build.subprocess, "run",
+                                      side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+                vita_build.build(a_il2, [])
+            self.assertNotIn("--backend", calls[0])
 
 
 class Pack(unittest.TestCase):
