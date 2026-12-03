@@ -47,7 +47,7 @@ Nothing from the game is in this repo. The recovered pipeline, atlas repack, Vit
 If you only want to play on PS Vita, use the **[Browser VPK Builder](https://xob0t.github.io/t2d-radical/)** above — you do not need to build anything from source.
 
 To develop or rebuild `eboot.bin`, the recovered PC build, or a new Release base bundle, you need:
-- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must match the API versions this repo expects (`tools/api.json`: `pipeline` 4, `run_harness` 2, `vita_target` 7, `texture_pack` 8, `web_builder` 3), and `build/radical.exe` must be up to date with its sources (`ninja -n` clean). `scripts/locate.py` verifies this and prints the checkout, revision, and versions; the recovered build records all three repos' revisions in `work/recovered/sources.json`.
+- **Radical**, built: a checkout of `xob0t/radical` next to this one (`../radical`), or anywhere with `RADICAL_ROOT` pointing at it. Build it and its schemas as its README says (`cmake -G Ninja -B build && cmake --build build`, then `python -I tools/typetrees/gen_schema.py 6000.0.60f1 6000.0.51f1`). It must match the API versions this repo expects (`tools/api.json`: `pipeline` 4, `run_harness` 2, `vita_target` 8, `texture_pack` 8, `web_builder` 4), and `build/radical.exe` must be up to date with its sources (`ninja -n` clean). `scripts/locate.py` verifies this and prints the checkout, revision, and versions; the recovered build records all three repos' revisions in `work/recovered/sources.json`.
 - **The T2D Vita port** (`t2d-no-fate-vita`), for the recovered-IL toolchain only: next to this repo, or `T2D_PORT` (read-only). Provides the Rewind fork and 6000.0.60f1 signature library, the repair engine and rules, Mono.Cecil 0.10.0-beta6, and the UnityEngine reference assemblies (Unity's `il2cpp.exe`/`libil2cpp` are only used if you explicitly opt into the legacy `--backend il2cpp` build; `--backend dn2cpp` produces a zero-Unity VPK).
 - **The game**: your own install of T2D (build `24040403`). Radical is store-agnostic and does not check Steam or any other store; `recovered/passes/Platform.cs` stubs Steamworks in the recovered build.
 
@@ -61,7 +61,7 @@ python -I scripts/vita/build.py --backend dn2cpp --run --frames 2400 --seconds 3
 python -I scripts/vita/stage_web.py --backend dn2cpp --bundle        # stage site + pack work/web-base/t2d-web-base.tar.gz (+ .sha256); add --serve to test locally
 ```
 
-Uploading `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to a new `web-base-*` GitHub Release automatically triggers the Pages workflow to verify and deploy the updated base.
+The Pages workflow deploys the base release that `web/base-release.txt` names, not simply the newest one, so a base and the `web/` change that needs it go live together. Upload `t2d-web-base.tar.gz` and `t2d-web-base.tar.gz.sha256` to the next `web-base-vN` GitHub Release and name it in `web/base-release.txt`. If the new base needs a `web/` change that isn't on `main` yet, keep the release a draft until that change merges, then publish it. Publishing triggers the workflow, which verifies and deploys the pinned base.
 
 ### PC (shipped and recovered builds)
 

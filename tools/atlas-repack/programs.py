@@ -10,8 +10,8 @@ _MainTex_ST); uv0 reaches nothing else, neither the position nor another interpo
 coordinate; and the output depends on _MainTex only through that sample.
 
 Checked on 2026-11-30 against the disassembly of the game's DXBC (d3dcompiler_47's D3DDisassemble, through
-t2d-no-fate-vita's tools/downgrade/shaders/extract.py; output kept in work/) and against Radical's Cg ports
-(runtime/render/vita_programs.cpp):
+t2d-no-fate-vita's tools/downgrade/shaders/extract.py; output kept in work/) and against the Cg programs GXM runs for
+them (this port's recovered/cg for the game's two, Radical's built-in program for Hidden/BlitCopy):
 
   Unlit/NormalShader          vs: o0 (SV_POSITION) from v0 (POSITION) and cb0/cb1 alone; `mov o1.xy, v1.xyxx`,
                               v1 = TEXCOORD0, its only use. ps: `sample o0, v1.xy, t0, s0`, v1's only use; t0/s0
@@ -30,13 +30,15 @@ t2d-no-fate-vita's tools/downgrade/shaders/extract.py; output kept in work/) and
 Unlit/CRTShader samples at coordinates it computes, and isn't declared: its draws decode their source (it only ever
 draws the camera's render texture).
 
-The DXBC digests are Steam build 24040403's; the Cg digests are those of Radical's Cg ports as Radical computes them
-(radical.exe --probe programs prints both). read() asks Radical for the install's and the build fails if any isn't
-pinned here: a declaration must not name programs it wasn't checked against. A change to one of Radical's Cg ports
-changes its digest, and the pack can't be built until the port's program is checked again and its digest pinned.
+The DXBC digests are Steam build 24040403's; the Cg digests are those of the Cg programs as Radical computes them
+(radical.exe --probe programs --cg-programs recovered/cg/cg-programs.txt prints both). read() asks Radical for the
+install's and the build fails if any isn't pinned here: a declaration must not name programs it wasn't checked against.
+A change to one of the Cg programs (recovered/cg, or Radical's built-in Hidden/BlitCopy) changes its digest, and the
+pack can't be built until the program is checked again and its digest pinned.
 """
 
 import csv
+import json
 import os
 import shutil
 import subprocess
@@ -65,9 +67,10 @@ PINNED = {
 }
 
 
-# Radical's Cg ports of the declared passes (runtime/render/vita_programs.cpp, at xob0t/radical PR #22): the vertex
-# and fragment Cg digests radical.exe --probe programs prints for build 24040403's variants (the digest covers the
-# port's source, its defines and the binding layout, which come from the game's reflection data).
+# The Cg programs of the declared passes (recovered/cg, byte for byte what Radical's runtime/render/vita_programs.cpp
+# held at xob0t/radical PR #22; Hidden/BlitCopy is Radical's built-in program): the vertex and fragment Cg digests
+# radical.exe --probe programs prints for build 24040403's variants (the digest covers the program's source, its defines
+# and the binding layout, which come from the game's reflection data).
 PINNED_CG = {
     'Steam build 24040403': {
         'Unlit/NormalShader': ('e576a4c111c49403d2fd4e5dad0d0bc3721ae6ff0b2d35313e0c0a4478ebab7a',
@@ -78,6 +81,10 @@ PINNED_CG = {
                             '6c97234b94d30570bee26a952a4fa65d18d59ee7879a686e790380317e633996'),
     },
 }
+
+
+# T2D's Cg programs (the game pack's vita.cg_programs), which radical.exe loads to compute the digests GXM would run.
+CG_PROGRAMS = Path(__file__).resolve().parents[2] / 'recovered' / 'cg' / 'cg-programs.txt'
 
 
 class Mismatch(Exception):
@@ -93,6 +100,15 @@ def read(game, build, radical=None, schemas=None, timeout=300):
         raise Mismatch(f'no program digests pinned for {build}')
     root = port.radical_root(radical)
     exe = port.radical_exe(radical)
+    # radical.exe takes --cg-programs from vita_target 8 on (xob0t/radical#86); an older one would refuse the option, or
+    # (before it built T2D's programs out) give digests of programs this port no longer pins.
+    try:
+        vita_target = json.loads((root / 'tools' / 'api.json').read_text(encoding='utf-8')).get('vita_target')
+    except (OSError, ValueError) as e:
+        raise Mismatch(f'{root}: no readable tools/api.json ({e})') from None
+    if not isinstance(vita_target, int) or vita_target < 8:
+        raise Mismatch(f'Radical at {root} has vita_target API {vita_target}: --probe programs needs 8 or later, whose '
+                       "radical.exe loads this port's Cg programs (--cg-programs); update Radical")
     schemas = Path(schemas) if schemas else root / 'work' / 'typetrees'
     if not (schemas / '6000.0.60f1.bin').is_file():
         raise Mismatch(f'no type-tree schemas in {schemas} (Radical: python -I tools/typetrees/gen_schema.py 6000.0.60f1 '
@@ -103,7 +119,8 @@ def read(game, build, radical=None, schemas=None, timeout=300):
     env = dict(os.environ, RADICAL_WINDOW='hidden', RADICAL_AUDIO='null',
                RADICAL_PROGRAMS_SHADERS=','.join(name for name, *_ in DECLARED))
     r = subprocess.run([str(exe), '--game', str(game), '--frames', '1', '--work', str(work), '--schemas', str(schemas),
-                        '--probe', 'programs'], env=env, capture_output=True, text=True, errors='replace', timeout=timeout)
+                        '--cg-programs', str(CG_PROGRAMS), '--probe', 'programs'],
+                       env=env, capture_output=True, text=True, errors='replace', timeout=timeout)
     tsv = work / 'run' / 'programs.tsv'
     if r.returncode != 0 or not tsv.is_file():
         tail = (r.stdout + r.stderr).strip().splitlines()[-5:]
@@ -120,8 +137,9 @@ def read(game, build, radical=None, schemas=None, timeout=300):
         if dxbc != pinned[name]:
             raise Mismatch(f'{name}: the install has programs {dxbc}, the declaration was written for {pinned[name]}')
         if cg != pinned_cg[name]:
-            raise Mismatch(f"{name}: Radical's Cg programs for it are {cg}, the declaration was checked against "
-                           f'{pinned_cg[name]}: check the changed port (runtime/render/vita_programs.cpp) and pin it')
+            raise Mismatch(f"{name}: the Cg programs for it are {cg}, the declaration was checked against "
+                           f"{pinned_cg[name]}: check the changed program (recovered/cg, or Radical's built-in "
+                           'Hidden/BlitCopy) and pin it')
         (vs, ps), (cg_vs, cg_ps) = pinned[name], pinned_cg[name]
         out.append((bytes.fromhex(vs), bytes.fromhex(ps), bytes.fromhex(cg_vs), bytes.fromhex(cg_ps), kind, mask, prop))
     return out

@@ -127,6 +127,31 @@ class Locate(unittest.TestCase):
             self.locate_in(old, needs=("pipeline",), exe=False)
         self.assertIn("pipeline API 3; this repo is written for 4", str(e.exception))
 
+    def test_wrapper_needs_vita_target_8(self):
+        """The game pack names vita.cg_programs: a Radical with pipeline 4 but a vita_target before 8 (no Cg program
+        registry) is refused before the build runs, with the version in the message."""
+        pack = json.loads((REPO / "recovered" / "game-pack.json").read_text(encoding="utf-8"))
+        self.assertIn("cg_programs", pack["vita"])
+        self.assertGreaterEqual(locate.API["vita_target"], 8)
+        old = self.fake_radical("vita-target-7", dict(locate.API, vita_target=7))
+        with mock.patch.dict(os.environ, {"RADICAL_ROOT": str(old)}), \
+                mock.patch.object(wrapper.subprocess, "run", side_effect=AssertionError("ran")) as ran, \
+                self.assertRaises(SystemExit) as e:
+            wrapper.main(["repair"])
+        self.assertIn("vita_target API 7; this repo is written for 8", str(e.exception))
+        ran.assert_not_called()
+
+    def test_pages_deploys_the_pinned_web_base(self):
+        """web/app.js requires the base's cg/ (web-base-v3 on): the Pages workflow deploys the base release
+        web/base-release.txt names, not the newest release, so an older or not-yet-matching base isn't deployed."""
+        tag = (REPO / "web" / "base-release.txt").read_text(encoding="utf-8").strip()
+        self.assertRegex(tag, r"^web-base-v[0-9]+$")
+        self.assertGreaterEqual(int(tag.rsplit("v", 1)[1]), 3)
+        workflow = (REPO / ".github" / "workflows" / "web-builder.yml").read_text(encoding="utf-8")
+        self.assertIn("web/base-release.txt", workflow)
+        self.assertNotIn("[0].tag_name", workflow)
+        self.assertIn("cg/cg-programs.txt", (REPO / "web" / "app.js").read_text(encoding="utf-8"))
+
     def test_stale_exe(self):
         root = self.fake_radical("stale", dict(locate.API))
         with self.assertRaises(SystemExit) as e:
