@@ -66,11 +66,17 @@ jobs:
           git config user.name t2d-ci
           git am --3way "$GITHUB_WORKSPACE/android/radical-android.patch"
 
-      - name: Install the Android NDK
+      - name: Install the Android NDK (r26b)
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "ndk;26.1.10909125"
-          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/26.1.10909125" >> "$GITHUB_ENV"
+          NDK_ROOT="$HOME/android-ndk-r26b"
+          if [ ! -f "$NDK_ROOT/build/cmake/android.toolchain.cmake" ]; then
+            curl -fL --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 900 \
+              -o "$RUNNER_TEMP/ndk.zip" \
+              https://dl.google.com/android/repository/android-ndk-r26b-linux.zip
+            unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
+          fi
+          test -f "$NDK_ROOT/build/cmake/android.toolchain.cmake"
+          echo "ANDROID_NDK_ROOT=$NDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Build libradical.so
         run: |
