@@ -47,16 +47,13 @@ class GameView @JvmOverloads constructor(
         holder.addCallback(this)
     }
 
+    /** Frame rate the display should prefer while this game runs (voted on the Surface). */
+    private var desiredFrameRate: Float = 60f
+
     /** Resume (or start) rendering with the given settings and input snapshot. */
     fun startRendering(config: RenderConfig, input: InputState) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Vote for a display mode at the game's frame rate: on 90/120 Hz panels this lets the
-            // compositor drop to the game's rate instead of burning battery at max refresh.
-            setFrameRate(
-                config.targetFps.toFloat(),
-                Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
-            )
-        }
+        desiredFrameRate = config.targetFps.toFloat()
+        applyFrameRate(pendingSurface)
         synchronized(this) {
             val existing = thread
             if (existing != null) {
@@ -74,13 +71,22 @@ class GameView @JvmOverloads constructor(
     }
 
     fun updateConfig(config: RenderConfig) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            setFrameRate(
-                config.targetFps.toFloat(),
+        desiredFrameRate = config.targetFps.toFloat()
+        applyFrameRate(pendingSurface)
+        thread?.updateConfig(config)
+    }
+
+    /**
+     * On 90/120 Hz panels this lets the compositor run at the game's rate instead of burning
+     * battery at max refresh. `SurfaceView` has no such vote of its own — it lives on Surface.
+     */
+    private fun applyFrameRate(s: Surface?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && s != null && s.isValid) {
+            s.setFrameRate(
+                desiredFrameRate,
                 Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
             )
         }
-        thread?.updateConfig(config)
     }
 
     /** Pause and release GL (bounded wait inside the thread). */
@@ -102,6 +108,7 @@ class GameView @JvmOverloads constructor(
         pendingSurface = s
         pendingW = w
         pendingH = h
+        applyFrameRate(s)
         thread?.setSurface(s, w, h)
     }
 
