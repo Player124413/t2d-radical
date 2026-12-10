@@ -1,0 +1,1226 @@
+From 1005e8ef57a6b293de80ffc455946c43da7e7d49 Mon Sep 17 00:00:00 2001
+From: Player124413 <94734830+Player124413@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:05:32 +0000
+Subject: [PATCH 1/4] scripting: AArch64 icall thunks and AAPCS64 struct-return
+ rules
+
+stubs_arm64.cpp is the counterpart of stubs_sysv_x64.cpp: the same mmap'd
+executable thunk pool with AAPCS64 register assignments (x16 = index,
+x17 = target, x9 = entry; x0-x7/x8/v0-v7 are the argument set the counting
+entry saves around radical_icall_entered).
+
+AAPCS64 splits what x86-64 keeps in one register: the hidden struct-return
+pointer is x8 while the first argument stays in x0, so the stub entry calls
+radical_stub_called_a64(index, x0, x8, x30) over a shared implementation
+that keeps the existing radical_stub_called behavior byte-for-byte.
+
+abi::aarch64_returns_in_memory (<= 16 bytes or a four-leaf HFA in
+registers, otherwise memory through x8) joins the ABI rules, and
+hidden_return_size now uses it on __aarch64__ instead of falling into the
+Win64 default.
+---
+ runtime/scripting/abi.cpp         |  20 ++-
+ runtime/scripting/abi.h           |   5 +
+ runtime/scripting/icalls.cpp      |  42 ++++--
+ runtime/scripting/icalls.h        |   5 +-
+ runtime/scripting/stubs_arm64.cpp | 206 ++++++++++++++++++++++++++++++
+ 5 files changed, 267 insertions(+), 11 deletions(-)
+ create mode 100644 runtime/scripting/stubs_arm64.cpp
+
+diff --git a/runtime/scripting/abi.cpp b/runtime/scripting/abi.cpp
+index 653263e..125369a 100644
+--- a/runtime/scripting/abi.cpp
++++ b/runtime/scripting/abi.cpp
+@@ -4,8 +4,14 @@
+ 
+ namespace radical::icalls::abi {
+ 
+-bool aapcs_vfp_returns_in_memory(int32_t size, const std::vector<Leaf>& leaves) {
+-    if (size <= 4) return false;
++namespace {
++
++// The part AAPCS-VFP (32-bit ARM) and AAPCS64 share: a homogeneous floating-point aggregate of one to four leaves
++// that tile the struct with no padding comes back in the FP registers whatever its size (s0-s3 / d0-d3 on ARM32,
++// v0-v3 on AArch64); anything else follows `small_size` (bytes that always fit in core registers) and otherwise
++// goes through memory. Overlapping leaves (an explicit-layout union) count once per offset.
++bool hfa_or_small_returns_in_memory(int32_t size, const std::vector<Leaf>& leaves, int32_t small_size) {
++    if (size <= small_size) return false;
+     if (leaves.empty()) return true;
+     const LeafKind kind = leaves[0].kind;
+     if (kind == LeafKind::Other) return true;
+@@ -23,6 +29,16 @@ bool aapcs_vfp_returns_in_memory(int32_t size, const std::vector<Leaf>& leaves)
+     return uint32_t(size) != offsets.size() * base;
+ }
+ 
++}  // namespace
++
++bool aapcs_vfp_returns_in_memory(int32_t size, const std::vector<Leaf>& leaves) {
++    return hfa_or_small_returns_in_memory(size, leaves, 4);
++}
++
++bool aarch64_returns_in_memory(int32_t size, const std::vector<Leaf>& leaves) {
++    return hfa_or_small_returns_in_memory(size, leaves, 16);
++}
++
+ bool win64_returns_in_memory(int32_t size) { return !(size == 1 || size == 2 || size == 4 || size == 8); }
+ 
+ bool sysv_x64_returns_in_memory(int32_t size) { return size > 16; }
+diff --git a/runtime/scripting/abi.h b/runtime/scripting/abi.h
+index 0ee1085..915b32e 100644
+--- a/runtime/scripting/abi.h
++++ b/runtime/scripting/abi.h
+@@ -31,6 +31,11 @@ bool win64_returns_in_memory(int32_t size);
+ // larger structs come back through the hidden pointer the caller passes in RDI (returned in RAX).
+ bool sysv_x64_returns_in_memory(int32_t size);
+ 
++// AArch64 (Android arm64, AAPCS64): structs up to 16 bytes and homogeneous floating-point aggregates of up to four
++// leaves come back in registers (x0/x1 and/or v0-v3); larger composites come back through the pointer the caller
++// passes in x8.
++bool aarch64_returns_in_memory(int32_t size, const std::vector<Leaf>& leaves);
++
+ // The thunk tables have room for `capacity` icalls (stubs_arm.S's fixed tables; Win64's pool). Binding `needed`
+ // icalls that need thunks must fail, not fall back, when they don't fit.
+ inline bool thunks_fit(size_t needed, size_t capacity) { return needed <= capacity; }
+diff --git a/runtime/scripting/icalls.cpp b/runtime/scripting/icalls.cpp
+index f7dd9e5..0bef89f 100644
+--- a/runtime/scripting/icalls.cpp
++++ b/runtime/scripting/icalls.cpp
+@@ -140,8 +140,8 @@ bool is_engine_image(const char* name) { return std::strncmp(name, "UnityEngine"
+ // this namespace are bound in whichever image declares their class.
+ constexpr const char* kRadicalNamespace = "Radical";
+ 
+-#if defined(__arm__)
+-#if !defined(__ARM_PCS_VFP)
++#if defined(__arm__) || defined(__aarch64__)
++#if defined(__arm__) && !defined(__ARM_PCS_VFP)
+ #error "Radical's ARM icall stubs follow AAPCS-VFP (-mfloat-abi=hard, the PS Vita's); softfp builds are not supported"
+ #endif
+ // A struct's scalar leaves, nested structs flattened, at their offsets in the runtime's native layout (the layout the
+@@ -198,6 +198,15 @@ int32_t hidden_return_size(const Il2CppType* ret, const std::string& name) {
+         return 0;
+     }
+     return abi::aapcs_vfp_returns_in_memory(size, leaves) ? size : 0;
++#elif defined(__aarch64__)
++    if (size <= 16) return 0;
++    std::vector<abi::Leaf> leaves;
++    if (!layout_leaves(k, 0, leaves, 0)) {
++        // Registers is the safe guess: a stub that zeroed memory the caller didn't pass would corrupt it.
++        RWARN("icalls", "%s: can't lay out its %d-byte result; its stub returns it in registers", name.c_str(), size);
++        return 0;
++    }
++    return abi::aarch64_returns_in_memory(size, leaves) ? size : 0;
+ #elif defined(_WIN32)
+     return abi::win64_returns_in_memory(size) ? size : 0;
+ #elif defined(__x86_64__)
+@@ -457,12 +466,17 @@ std::vector<Icall> called_in_order() {
+ }  // namespace radical::icalls
+ 
+ 
+-extern "C" uint64_t radical_stub_called(uint64_t index, uint64_t rcx, uint64_t return_address) {
++namespace {
++
++// The body shared by radical_stub_called and radical_stub_called_a64. On 32-bit ARM and x86-64 the first argument
++// register carries both roles (the hidden struct-return pointer when the icall has one, self/the first argument
++// otherwise), so both parameters get the same value; AAPCS64 splits them (x0 = first argument, x8 = sret pointer).
++uint64_t stub_called_impl(uint64_t index, uint64_t first_arg, uint64_t hidden_ret, uint64_t return_address) {
+     const radical::icalls::Icall& ic = radical::icalls::g_icalls[index];
+     radical::icalls::count_call(index, return_address);
+     radical::icalls::trace_stub(index);
+-    if (ic.creates_placeholder && ic.hidden_return_size == 0 && rcx) {
+-        auto* self = reinterpret_cast<Il2CppObject*>(rcx);
++    if (ic.creates_placeholder && ic.hidden_return_size == 0 && first_arg) {
++        auto* self = reinterpret_cast<Il2CppObject*>(first_arg);
+         if (!radical::managed::cached_ptr(self)) {
+             auto* native = new radical::Placeholder();
+             radical::managed::bind_wrapper(native, self);
+@@ -470,13 +484,25 @@ extern "C" uint64_t radical_stub_called(uint64_t index, uint64_t rcx, uint64_t r
+         }
+         return ic.return_type == "System.Boolean" ? 1 : 0;
+     }
+-    if (ic.hidden_return_size > 0 && rcx) {
+-        std::memset(reinterpret_cast<void*>(rcx), 0, ic.hidden_return_size);
+-        return rcx;
++    if (ic.hidden_return_size > 0 && hidden_ret) {
++        std::memset(reinterpret_cast<void*>(hidden_ret), 0, ic.hidden_return_size);
++        return hidden_ret;
+     }
+     return 0;
+ }
+ 
++}  // namespace
++
++extern "C" uint64_t radical_stub_called(uint64_t index, uint64_t rcx, uint64_t return_address) {
++    return stub_called_impl(index, rcx, rcx, return_address);
++}
++
++// AArch64 entry (stubs_arm64.cpp): x0 = the first argument register, x8 = the hidden struct-return pointer.
++extern "C" uint64_t radical_stub_called_a64(uint64_t index, uint64_t arg0, uint64_t hidden_ret,
++                                            uint64_t return_address) {
++    return stub_called_impl(index, arg0, hidden_ret, return_address);
++}
++
+ extern "C" void radical_icall_entered(uint64_t index, uint64_t return_address, const void* regs) {
+     radical::icalls::count_call(index, return_address);
+     radical::icalls::trace_call(index, regs);
+diff --git a/runtime/scripting/icalls.h b/runtime/scripting/icalls.h
+index 76d41c4..817d537 100644
+--- a/runtime/scripting/icalls.h
++++ b/runtime/scripting/icalls.h
+@@ -150,8 +150,11 @@ void trace_stub(size_t index);
+ 
+ }  // namespace radical::icalls
+ 
+-// Entry points of the icall thunks (stubs_win64.cpp, stubs_sysv_x64.cpp, stubs_arm.S).
++// Entry points of the icall thunks (stubs_win64.cpp, stubs_sysv_x64.cpp, stubs_arm.S, stubs_arm64.cpp).
+ extern "C" uint64_t radical_stub_called(uint64_t index, uint64_t rcx, uint64_t return_address);
++// AArch64's split roles: arg0 is x0 (self / first argument), hidden_ret is x8 (the struct-return pointer).
++extern "C" uint64_t radical_stub_called_a64(uint64_t index, uint64_t arg0, uint64_t hidden_ret,
++                                            uint64_t return_address);
+ // regs: the counting thunk's save area (argument registers and the caller's stack), for the trace.
+ extern "C" void radical_icall_entered(uint64_t index, uint64_t return_address, const void* regs);
+ 
+diff --git a/runtime/scripting/stubs_arm64.cpp b/runtime/scripting/stubs_arm64.cpp
+new file mode 100644
+index 0000000..2d12f3d
+--- /dev/null
++++ b/runtime/scripting/stubs_arm64.cpp
+@@ -0,0 +1,206 @@
++// AArch64 (Android arm64) thunks for icalls, the counterpart of stubs_sysv_x64.cpp and stubs_arm.S.
++//
++// Every icall we register is a tiny thunk in executable memory (mmap):
++//
++//   stub:      movz/movk index -> x16 ; movz/movk &radical_stub_entry -> x9 ; br x9
++//   counting:  movz/movk index -> x16 ; movz/movk target -> x17 ; movz/movk &radical_counting_entry -> x9 ; br x9
++//
++// x16/x17 are AAPCS64's IP0/IP1 (linker veneer scratch, never argument registers) and x9 is volatile argument
++// scratch the caller must already treat as dead, so the thunk itself touches no argument register and no stack
++// slot: at the entries %x0-%x7, %x8 (the hidden struct-return pointer), %x30 (the caller's return address) and
++// the outgoing stack arguments all still hold what the game's code put there.
++//
++// radical_stub_entry calls radical_stub_called_a64(index, x0, x8, x30), returning its result in %x0 with %x1 and
++// %v0-%v3 zeroed so scalar, float, homogeneous-float and <= 16-byte struct returns all read zero (the AArch64
++// counterpart of the x86-64 entry's %rdx/%xmm0/%xmm1 zeroing), and restores %x30 for the `ret`.
++//
++// radical_counting_entry saves %x0-%x7, %x8, %x16, %x17, %x30 and %v0-%v7 (the whole AAPCS64 argument set plus
++// the thunk's two registers) in a 224-byte save area, calls radical_icall_entered(index, x30, save_area),
++// restores everything, and branches to the target in %x17 with %x30 still the caller's return address, so the
++// icall itself runs on the original registers and stack. The save area layout is:
++//   0   x0-x7 (8 x 8)   64 x8   72 x16   80 x17   88 x30   96 v0-v7 (8 x 16)   total 224 (16-aligned)
++// Both entries carry DWARF CFI so unwinding through them works.
++#include <cerrno>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++#include <sys/mman.h>
++
++#include "core/log.h"
++#include "scripting/icalls.h"
++
++#if !defined(__aarch64__)
++#error "stubs_arm64.cpp requires AArch64 (AAPCS64)"
++#endif
++
++extern "C" void radical_stub_entry();
++extern "C" void radical_counting_entry();
++
++asm(R"(
++    .text
++    .p2align 4
++    .globl radical_stub_entry
++    .type radical_stub_entry, %function
++radical_stub_entry:
++    .cfi_startproc
++    stp x30, xzr, [sp, #-16]!
++    .cfi_def_cfa_offset 16
++    .cfi_offset 30, -16
++    mov x3, x30
++    mov x2, x8
++    mov x1, x0
++    mov x0, x16
++    bl radical_stub_called_a64
++    mov x1, xzr
++    movi v0.16b, #0
++    movi v1.16b, #0
++    movi v2.16b, #0
++    movi v3.16b, #0
++    ldp x30, xzr, [sp], #16
++    .cfi_def_cfa_offset 0
++    ret
++    .cfi_endproc
++    .size radical_stub_entry, .-radical_stub_entry
++
++    .p2align 4
++    .globl radical_counting_entry
++    .type radical_counting_entry, %function
++radical_counting_entry:
++    .cfi_startproc
++    sub sp, sp, #224
++    .cfi_def_cfa_offset 224
++    .cfi_offset 30, -136
++    stp x0, x1, [sp, #0]
++    stp x2, x3, [sp, #16]
++    stp x4, x5, [sp, #32]
++    stp x6, x7, [sp, #48]
++    str x8, [sp, #64]
++    str x16, [sp, #72]
++    str x17, [sp, #80]
++    str x30, [sp, #88]
++    stp q0, q1, [sp, #96]
++    stp q2, q3, [sp, #128]
++    stp q4, q5, [sp, #160]
++    stp q6, q7, [sp, #192]
++    mov x0, x16
++    mov x1, x30
++    mov x2, sp
++    bl radical_icall_entered
++    ldp q0, q1, [sp, #96]
++    ldp q2, q3, [sp, #128]
++    ldp q4, q5, [sp, #160]
++    ldp q6, q7, [sp, #192]
++    ldp x0, x1, [sp, #0]
++    ldp x2, x3, [sp, #16]
++    ldp x4, x5, [sp, #32]
++    ldp x6, x7, [sp, #48]
++    ldr x8, [sp, #64]
++    ldr x16, [sp, #72]
++    ldr x17, [sp, #80]
++    ldr x30, [sp, #88]
++    add sp, sp, #224
++    .cfi_def_cfa_offset 0
++    br x17
++    .cfi_endproc
++    .size radical_counting_entry, .-radical_counting_entry
++)");
++
++namespace radical::icalls {
++
++namespace {
++
++constexpr size_t kThunkSize = 64;  // the counting thunk is 13 instructions (52 bytes), 16-aligned
++constexpr size_t kBlockSize = 64 * 1024;
++uint8_t* g_block = nullptr;
++size_t g_used = kBlockSize;
++
++uint8_t* alloc_thunk() {
++    if (g_used + kThunkSize > kBlockSize) {
++        void* mem = ::mmap(nullptr, kBlockSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++        if (mem == MAP_FAILED) {
++            RERROR("stubs", "mmap failed: %d (%s)", errno, std::strerror(errno));
++            return nullptr;
++        }
++        std::memset(mem, 0x00, kBlockSize);  // UDF #0: a legal permanently-faulting filler in unused thunk slots
++        g_block = static_cast<uint8_t*>(mem);
++        g_used = 0;
++    } else if (::mprotect(g_block, kBlockSize, PROT_READ | PROT_WRITE) != 0) {
++        RERROR("stubs", "mprotect RW failed: %d (%s)", errno, std::strerror(errno));
++        return nullptr;
++    }
++    uint8_t* p = g_block + g_used;
++    g_used += kThunkSize;
++    return p;
++}
++
++bool seal_thunk_block() {
++    if (::mprotect(g_block, kBlockSize, PROT_READ | PROT_EXEC) != 0) {
++        RERROR("stubs", "mprotect RX failed: %d (%s)", errno, std::strerror(errno));
++        return false;
++    }
++    return true;
++}
++
++// movz xd, #imm16 (64-bit move wide of the low half).
++uint8_t* emit_movz(uint8_t* p, unsigned rd, uint64_t value) {
++    const uint32_t ins = 0xd2800000u | (rd & 31u) | (uint32_t(value & 0xffffu) << 5);
++    std::memcpy(p, &ins, 4);
++    return p + 4;
++}
++
++// movk xd, #imm16, lsl #(16*hw) with hw in 1..3.
++uint8_t* emit_movk(uint8_t* p, unsigned rd, uint64_t value, unsigned hw) {
++    const uint32_t ins = 0xf2800000u | (hw << 21) | (rd & 31u) | (uint32_t((value >> (16 * hw)) & 0xffffu) << 5);
++    std::memcpy(p, &ins, 4);
++    return p + 4;
++}
++
++// movz + three movk: a full 64-bit absolute into xd (position-independent; the thunk pool is mmap'd anywhere).
++uint8_t* emit_mov_imm64(uint8_t* p, unsigned rd, uint64_t value) {
++    p = emit_movz(p, rd, value);
++    p = emit_movk(p, rd, value, 1);
++    p = emit_movk(p, rd, value, 2);
++    return emit_movk(p, rd, value, 3);
++}
++
++// br xn.
++uint8_t* emit_br(uint8_t* p, unsigned rn) {
++    const uint32_t ins = 0xd61f0000u | ((rn & 31u) << 5);
++    std::memcpy(p, &ins, 4);
++    return p + 4;
++}
++
++}  // namespace
++
++size_t thunk_capacity() { return std::numeric_limits<size_t>::max(); }
++
++void* make_stub_thunk(size_t index) {
++    uint8_t* start = alloc_thunk();
++    if (!start) return nullptr;
++    uint8_t* p = start;
++    p = emit_mov_imm64(p, 16, uint64_t(index));                              // mov x16, #index
++    p = emit_mov_imm64(p, 9, reinterpret_cast<uintptr_t>(&radical_stub_entry));  // mov x9, &radical_stub_entry
++    p = emit_br(p, 9);                                                       // br x9
++    if (!seal_thunk_block()) return nullptr;
++    return start;
++}
++
++void* make_counting_thunk(size_t index, void* target) {
++    uint8_t* start = alloc_thunk();
++    if (!start) return nullptr;
++    uint8_t* p = start;
++    p = emit_mov_imm64(p, 16, uint64_t(index));                                   // mov x16, #index
++    p = emit_mov_imm64(p, 17, reinterpret_cast<uintptr_t>(target));               // mov x17, #target
++    p = emit_mov_imm64(p, 9, reinterpret_cast<uintptr_t>(&radical_counting_entry));  // mov x9, &radical_counting_entry
++    p = emit_br(p, 9);                                                            // br x9
++    if (!seal_thunk_block()) return nullptr;
++    return start;
++}
++
++void trace_init() {}
++void trace_frame(int) {}
++void trace_close() {}
++void trace_call(size_t, const void*) {}
++void trace_stub(size_t) {}
++
++}  // namespace radical::icalls
+-- 
+2.39.5
+
+
+From e4307d9cc7c72c18137d9a08d45f79adbccdfb2c Mon Sep 17 00:00:00 2001
+From: Player124413 <94734830+Player124413@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:05:45 +0000
+Subject: [PATCH 2/4] android: NDK build of the engine as libradical.so
+ (arm64-v8a, headless)
+
+CMake gains RADICAL_ANDROID (NDK android.toolchain.cmake, arm64-v8a only):
+PIC on for every engine library, the POSIX platform layer plus the new
+stubs_arm64 icall thunks in radical_runtime, and hosts/android/android.cpp
+linked as the shared libradical.so over the same host_common flow the
+desktop hosts use. Host unit tests stay off this target for now; the
+render and input areas select the null device and the headless input
+devices exactly as the Linux host without DXVK does.
+
+host_common's Platform gains allow_return: the desktop hosts still end
+run() with fast_exit, while the in-process Android host gets the exit code
+back so the app process survives. The JNI surface (NativeEngine:
+nativeVersion/nativeSetup/nativeRun) and the phase-1 scope are documented
+in docs/android-engine.md.
+---
+ CMakeLists.txt               |  35 ++-
+ docs/android-engine.md       |  63 ++++++
+ hosts/android/android.cpp    | 414 +++++++++++++++++++++++++++++++++++
+ hosts/common/host_common.cpp |   2 +
+ hosts/common/host_common.h   |   4 +
+ runtime/input/input.cmake    |   2 +-
+ runtime/render/render.cmake  |   6 +
+ 7 files changed, 521 insertions(+), 5 deletions(-)
+ create mode 100644 docs/android-engine.md
+ create mode 100644 hosts/android/android.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 97c39ed..9adebc0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,16 +6,31 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+ 
+ set(RADICAL_LINUX_X64 FALSE)
++set(RADICAL_ANDROID FALSE)
+ if(NOT WIN32 AND NOT VITA)
+-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
++  if(CMAKE_SYSTEM_NAME STREQUAL "Android")
++    # Android via the NDK's android.toolchain.cmake (-DANDROID_ABI=arm64-v8a): the engine as
++    # libradical.so (hosts/android), AArch64 icall thunks, headless host (docs/android-engine.md).
++    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
++      message(FATAL_ERROR
++        "Radical on Android supports arm64-v8a only (processor='${CMAKE_SYSTEM_PROCESSOR}').")
++    endif()
++    set(RADICAL_ANDROID TRUE)
++  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+     set(RADICAL_LINUX_X64 TRUE)
+   else()
+     message(FATAL_ERROR
+       "Unsupported target platform: system='${CMAKE_SYSTEM_NAME}' processor='${CMAKE_SYSTEM_PROCESSOR}'. "
+-      "Radical supports Windows x64, PS Vita (vitasdk), and Linux x86_64.")
++      "Radical supports Windows x64, PS Vita (vitasdk), Linux x86_64, and Android arm64.")
+   endif()
+ endif()
+ 
++if(RADICAL_ANDROID)
++  # Every engine library (radical_runtime OBJECT, radical_serialize, FetchContent deps) links into
++  # the shared libradical.so, so all of them need position-independent code.
++  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
++endif()
++
+ if(NOT CMAKE_BUILD_TYPE)
+   set(CMAKE_BUILD_TYPE RelWithDebInfo)
+ endif()
+@@ -109,11 +124,16 @@ elseif(RADICAL_LINUX_X64)
+   # Linux x86-64: POSIX platform layer, PC trophy stub, and System V AMD64 icall thunks.
+   target_sources(radical_runtime PRIVATE runtime/core/platform_posix.cpp runtime/core/trophy_win32.cpp
+                  runtime/scripting/stubs_sysv_x64.cpp)
++elseif(RADICAL_ANDROID)
++  # Android arm64: the same POSIX platform layer and trophy stub as Linux, with AArch64 icall thunks
++  # (stubs_arm64.cpp: x86-64's mmap thunk pool in AAPCS64 register assignments).
++  target_sources(radical_runtime PRIVATE runtime/core/platform_posix.cpp runtime/core/trophy_win32.cpp
++                 runtime/scripting/stubs_arm64.cpp)
+ endif()
+ target_include_directories(radical_runtime PUBLIC runtime)
+ if(WIN32)
+   target_link_libraries(radical_runtime PUBLIC psapi)  # GetProcessMemoryInfo (player/stats)
+-elseif(RADICAL_LINUX_X64)
++elseif(RADICAL_LINUX_X64 OR RADICAL_ANDROID)
+   target_link_libraries(radical_runtime PUBLIC ${CMAKE_DL_LIBS})
+ endif()
+ target_compile_options(radical_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
+@@ -151,7 +171,7 @@ target_include_directories(radical_probes PRIVATE runtime)
+ target_link_libraries(radical_probes PRIVATE radical_serialize radical_lz4 radical_xxhash)
+ target_compile_options(radical_probes PRIVATE -Wall -Wextra -Wno-unused-parameter)
+ 
+-if(WIN32 OR RADICAL_LINUX_X64)
++if(WIN32 OR RADICAL_LINUX_X64 OR RADICAL_ANDROID)
+   # Stamp a SHA-256 digest of the shader-pipeline sources into radical (--shader-sources-digest) so
+   # tools/recovered/precompile_shaders.py can verify exe freshness directly instead of comparing file mtimes.
+   # Must match tools/recovered/precompile_shaders.py:SHADER_SOURCE_FILES and shader_sources_digest().
+@@ -187,17 +207,23 @@ if(WIN32 OR RADICAL_LINUX_X64)
+   endif()
+ 
+   # The PC/Linux host: runs the game's own GameAssembly.dll (Windows) or GameAssembly.so (Linux).
++  # The Android host is libradical.so (hosts/android): JNI entry points over the same shared flow.
+   if(WIN32)
+     add_executable(radical hosts/pc/main.cpp hosts/common/host_common.cpp)
+     target_include_directories(radical PRIVATE hosts "${CMAKE_BINARY_DIR}/generated")
+     target_link_libraries(radical PRIVATE radical_runtime radical_probes bcrypt)
+     target_link_options(radical PRIVATE -static -municode)
++  elseif(RADICAL_ANDROID)
++    add_library(radical SHARED hosts/android/android.cpp hosts/common/host_common.cpp)
++    target_include_directories(radical PRIVATE hosts "${CMAKE_BINARY_DIR}/generated")
++    target_link_libraries(radical PRIVATE radical_runtime radical_probes ${CMAKE_DL_LIBS})
+   else()
+     add_executable(radical hosts/linux/main.cpp hosts/common/host_common.cpp)
+     target_include_directories(radical PRIVATE hosts "${CMAKE_BINARY_DIR}/generated")
+     target_link_libraries(radical PRIVATE radical_runtime radical_probes ${CMAKE_DL_LIBS})
+   endif()
+   target_compile_options(radical PRIVATE -Wall -Wextra -Wno-unused-parameter)
++if(NOT RADICAL_ANDROID)
+   # Unit tests of pure engine code (ctest --test-dir build).
+   enable_testing()
+   function(radical_add_test name)
+@@ -590,6 +616,7 @@ radical_add_test(scene_prewarm SOURCES tests/render/scene_prewarm_test.cpp RUNTI
+   set_tests_properties(${radical_tests} PROPERTIES ENVIRONMENT "RADICAL_WINDOW=hidden")
+   # The notices of the libraries compiled in travel with the binary.
+   configure_file(${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES ${CMAKE_BINARY_DIR}/THIRD_PARTY_NOTICES COPYONLY)
++endif()  # if(NOT RADICAL_ANDROID): no host unit tests on Android yet
+ elseif(VITA AND RADICAL_VITA_GAME)
+   # A game on the Vita: its dn2cpp output, the dn2cpp runtime and Boehm (runtime/dn2cpp), and the engine, in one VPK.
+   include(hosts/vita/game.cmake)
+diff --git a/docs/android-engine.md b/docs/android-engine.md
+new file mode 100644
+index 0000000..2d868e6
+--- /dev/null
++++ b/docs/android-engine.md
+@@ -0,0 +1,63 @@
++# Android Engine Host (arm64-v8a)
++
++Radical builds for Android as **`libradical.so`** (`hosts/android/`): the whole engine compiled with
++the NDK for `arm64-v8a`, loaded in-process by a game's launcher (for T2D: the Radical-based Android
++port's `io.xob0t.t2d.game.NativeEngine`). This is the engine side of that port; the launcher, touch
++controls and APK live in the game's port repository.
++
++**Phase 1 (landed):** headless runtime. The engine compiles, links and runs its player loop with the
++null gfx device (`RADICAL_HAS_GPU=FALSE`), `RADICAL_AUDIO=null`, and headless input — the same
++configuration the Linux CI host uses without DXVK. Game code loads through `GameAssembly.so`
++(`dlopen`, same path as Linux) when a port supplies an AArch64 build. A GPU device (Vulkan or GLES)
++and real touch/audio inputs are future work.
++
++## Building
++
++Requires the Android NDK (r26 or newer tested; CMake + Ninja):
++
++```sh
++cmake -G Ninja -B build-android \
++  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
++  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
++  -DCMAKE_BUILD_TYPE=RelWithDebInfo
++cmake --build build-android --target radical
++# -> build-android/libradical.so
++```
++
++`arm64-v8a` only: the platform detection rejects other ABIs (`CMakeLists.txt`, "Unsupported target
++platform"). The configure step sets `CMAKE_POSITION_INDEPENDENT_CODE ON` so every engine library links
++into the shared object. Host unit tests (`ctest`) are not built for Android yet.
++
++## JNI surface (`io.xob0t.t2d.game.NativeEngine`)
++
++| Method | Behaviour |
++|---|---|
++| `nativeVersion(): String` | `"radical-android <digest12>"`, the shader-pipeline source digest the desktop hosts print with `--shader-sources-digest`. |
++| `nativeSetup(filesDir: String): Boolean` | Records the app's `filesDir` as the host's base directory (the process cwd is `/` and `/proc/self/exe` is the APK, so nothing can be derived from either) and applies the headless defaults `RADICAL_WINDOW=hidden`, `RADICAL_AUDIO=null` unless already set. |
++| `nativeRun(gameDir: String, frames: Int): Int` | Runs the shared host flow (`hosts/common/host_common.cpp`) for `frames` frames **on the calling thread** — call it from a background thread, never the UI thread — and returns the exit code the desktop host would have exited with (0 normal end, 1 runtime error, 2 usage). Work output goes to `<filesDir>/radical-work/` (`radical.log`, `run/`, sandbox saves). |
++
++`Platform::allow_return` is what makes this in-process: the desktop hosts end `run()` with
++`fast_exit` (flush + `_exit`, no static destructors); on Android `run()` returns instead, so the app
++process survives.
++
++## How it differs from the Linux host
++
++- **Icall thunks:** `runtime/scripting/stubs_arm64.cpp` is the AArch64 counterpart of
++  `stubs_sysv_x64.cpp` — the same mmap'd executable thunk pool, with AAPCS64 register assignments
++  (`x16` = icall index, `x17` = target, `x9` = entry; `x8` is the hidden struct-return pointer, so
++  `radical_stub_called_a64` takes first-argument and sret as separate parameters where x86-64 passes
++  one). Struct results follow `abi::aarch64_returns_in_memory` (≤ 16 bytes or an HFA of up to four
++  leaves in registers, otherwise memory via `x8`).
++- **Crash backtraces:** bionic's `backtrace()` is API 33+; the Android host uses
++  `_Unwind_Backtrace` + `dladdr` so the minSdk 24 floor holds.
++- **No window system:** nothing presents; rendering is out of scope until the GPU device lands
++  (`runtime/render/render.cmake` selects `device_null.cpp` on Android).
++
++## Next steps
++
++1. GPU device for Android (Vulkan through a D3D11 path, or a GLES device) and a present path into
++   the launcher's `Surface`.
++2. AArch64 game builds: `dn2cpp` output compiled as `GameAssembly.so` for Android (the recovered
++   pipeline currently targets Windows x64 and Vita armv7).
++3. Real input (touch events fed from the launcher) and audio output (AAudio/OpenSL).
++4. On-device CI smoke: install the APK, launch, assert `radical-android` in logcat.
+diff --git a/hosts/android/android.cpp b/hosts/android/android.cpp
+new file mode 100644
+index 0000000..81c7242
+--- /dev/null
++++ b/hosts/android/android.cpp
+@@ -0,0 +1,414 @@
++// Android host for Radical: OS glue over hosts/common/host_common.cpp, exported as libradical.so for
++// the T2D Android launcher (io.xob0t.t2d.game.NativeEngine). The POSIX layer is the same one
++// hosts/linux/main.cpp uses; the differences are in-process execution (Platform::allow_return, so
++// host::run returns instead of ending the app process) and the JNI entry points.
++//
++// Phase 1 runs the engine headless (null gfx device, RADICAL_AUDIO=null, headless input): the whole
++// runtime compiles and links for arm64-v8a, GameAssembly.so loads when the port supplies one, and the
++// player loop runs for --frames N. A GPU device and real touch/audio inputs are future work.
++#include <dlfcn.h>
++#include <dirent.h>
++#include <jni.h>
++#include <unwind.h>
++#include <limits.h>
++#include <link.h>
++#include <signal.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cerrno>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "common/host_common.h"
++#include "core/log.h"
++#include "player/timing.h"
++#include "scripting/icalls.h"
++#include "scripting/il2cpp_api.h"
++#include "shader_sources_digest.h"
++
++using namespace radical;
++
++namespace {
++
++bool android_exists(const std::string& p) {
++    struct stat st {};
++    return ::stat(p.c_str(), &st) == 0;
++}
++
++bool android_is_dir(const std::string& p) {
++    struct stat st {};
++    return ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
++}
++
++// Resolves `p` against the current working directory without requiring the target to exist yet.
++bool android_full_path(const std::string& p, std::string& out, std::string& err) {
++    if (p.empty()) {
++        err = "empty path";
++        return false;
++    }
++    std::string combined;
++    if (p[0] == '/') {
++        combined = p;
++    } else {
++        char cwd[PATH_MAX];
++        if (!::getcwd(cwd, sizeof cwd)) {
++            err = std::strerror(errno);
++            return false;
++        }
++        combined = std::string(cwd) + "/" + p;
++    }
++    // Lexically normalize '.' and '..' components so non-existent output paths work cleanly.
++    std::vector<std::string> parts;
++    size_t i = 0;
++    while (i < combined.size()) {
++        while (i < combined.size() && combined[i] == '/') i++;
++        size_t j = i;
++        while (j < combined.size() && combined[j] != '/') j++;
++        if (j > i) {
++            std::string seg = combined.substr(i, j - i);
++            if (seg == ".") {
++                // skip
++            } else if (seg == "..") {
++                if (!parts.empty()) parts.pop_back();
++            } else {
++                parts.push_back(std::move(seg));
++            }
++        }
++        i = j;
++    }
++    std::string res = "/";
++    for (size_t k = 0; k < parts.size(); k++) {
++        if (k > 0) res += '/';
++        res += parts[k];
++    }
++    out = std::move(res);
++    return true;
++}
++
++void android_make_dirs(const std::string& p) {
++    for (size_t i = 1; i <= p.size(); i++) {
++        if (i == p.size() || p[i] == '/') ::mkdir(p.substr(0, i).c_str(), 0755);
++    }
++}
++
++bool android_chdir_to(const std::string& path, std::string& err) {
++    if (::chdir(path.c_str()) == 0) return true;
++    err = std::strerror(errno);
++    return false;
++}
++
++std::FILE* android_fopen_rb(const std::string& path) { return std::fopen(path.c_str(), "rb"); }
++std::FILE* android_fopen_wb(const std::string& path) { return std::fopen(path.c_str(), "wb"); }
++
++bool android_remove_file_if_exists(const std::string& path, std::string& err) {
++    if (::unlink(path.c_str()) == 0 || errno == ENOENT) return true;
++    err = std::strerror(errno);
++    return false;
++}
++
++host::Platform make_platform();
++
++std::string android_sha256_file(const std::string& path) { return host::sha256_file_software(path, make_platform()); }
++
++// The app's filesDir (set by nativeSetup): on Android /proc/self/exe is the APK, and the process cwd
++// is "/", so every default the host derives from exe_dir must come from the launcher instead.
++std::string g_files_dir = "/data/local/tmp";
++
++std::string android_exe_dir() { return g_files_dir; }
++
++bool android_get_env(const char* name, std::string& out) {
++    const char* v = std::getenv(name);
++    if (!v) return false;
++    out = v;
++    return true;
++}
++
++bool android_set_env(const char* name, const std::string& value, std::string& err) {
++    if (::setenv(name, value.c_str(), 1) == 0) return true;
++    err = std::strerror(errno);
++    return false;
++}
++
++bool android_find_data_dir(const std::string& game_dir, std::string& data_dir, std::string& exe_path) {
++    DIR* d = ::opendir(game_dir.c_str());
++    if (!d) return false;
++    bool found = false;
++    while (struct dirent* ent = ::readdir(d)) {
++        const std::string name = ent->d_name;
++        if (name.size() > 5 && name.compare(name.size() - 5, 5, "_Data") == 0 && android_is_dir(game_dir + "/" + name)) {
++            data_dir = game_dir + "/" + name;
++            exe_path = game_dir + "/" + name.substr(0, name.size() - 5);
++            found = true;
++            break;
++        }
++    }
++    ::closedir(d);
++    return found;
++}
++
++std::vector<std::string> android_list_plugins(const std::string& dir) {
++    std::vector<std::string> out;
++    DIR* d = ::opendir(dir.c_str());
++    if (!d) return out;
++    while (struct dirent* ent = ::readdir(d)) {
++        const std::string name = ent->d_name;
++        if (name.size() > 3 && name.compare(name.size() - 3, 3, ".so") == 0 && !android_is_dir(dir + "/" + name)) {
++            out.push_back(name);
++        }
++    }
++    ::closedir(d);
++    return out;
++}
++
++std::string android_to_unity_path(std::string path) { return path; }
++
++// --- GameAssembly and plugins -----------------------------------------------------------------
++
++void* g_game_assembly = nullptr;
++std::string g_plugins_dir;
++std::mutex g_plugin_paths_mutex;
++std::deque<std::string> g_plugin_paths;  // stable storage: libil2cpp keeps the pointers we return
++std::vector<uint8_t> g_alt_stack;
++std::atomic<bool> g_in_crash{false};
++
++void* resolve_export(const char* name, void*) { return ::dlsym(g_game_assembly, name); }
++
++void android_set_plugins_dir(const std::string& dir) { g_plugins_dir = dir; }
++
++const Il2CppNativeChar* find_plugin(const Il2CppNativeChar* name) {
++    if (!name || !*name) return name;
++    const std::string n = name;
++    if (n.find('/') == std::string::npos && n.find('\\') == std::string::npos) {
++        for (const std::string& candidate : {g_plugins_dir + "/" + n, g_plugins_dir + "/" + n + ".so",
++                                             g_plugins_dir + "/lib" + n + ".so"}) {
++            if (android_exists(candidate)) {
++                const char* stored = nullptr;
++                {
++                    std::lock_guard<std::mutex> lock(g_plugin_paths_mutex);
++                    for (const std::string& existing : g_plugin_paths) {
++                        if (existing == candidate) {
++                            stored = existing.c_str();
++                            break;
++                        }
++                    }
++                    if (!stored) {
++                        g_plugin_paths.push_back(candidate);
++                        stored = g_plugin_paths.back().c_str();
++                    }
++                }
++                RLOG("plugin", "P/Invoke library '%s' -> %s", n.c_str(), candidate.c_str());
++                return stored;
++            }
++        }
++    }
++    RLOG("plugin", "P/Invoke library '%s' (not in Plugins, left to the system search)", n.c_str());
++    return name;
++}
++
++struct ModuleRange {
++    uintptr_t target = 0;
++    uintptr_t base = 0;
++    uintptr_t size = 0;
++    bool found = false;
++};
++
++int find_module_range_cb(struct dl_phdr_info* info, size_t, void* data) {
++    auto* out = static_cast<ModuleRange*>(data);
++    uintptr_t min_start = UINTPTR_MAX;
++    uintptr_t max_end = 0;
++    bool contains_target = false;
++    for (ElfW(Half) i = 0; i < info->dlpi_phnum; i++) {
++        const ElfW(Phdr)& ph = info->dlpi_phdr[i];
++        if (ph.p_type != PT_LOAD || ph.p_memsz == 0) continue;
++        const uintptr_t seg_start = uintptr_t(info->dlpi_addr) + uintptr_t(ph.p_vaddr);
++        const uintptr_t seg_end = seg_start + uintptr_t(ph.p_memsz);
++        if (seg_start < min_start) min_start = seg_start;
++        if (seg_end > max_end) max_end = seg_end;
++        if (out->target >= seg_start && out->target < seg_end) contains_target = true;
++    }
++    if (contains_target && max_end > min_start) {
++        out->base = min_start;
++        out->size = max_end - min_start;
++        out->found = true;
++        return 1;
++    }
++    return 0;
++}
++
++bool android_load_game_assembly(const std::string& ga_path) {
++    g_game_assembly = ::dlopen(ga_path.c_str(), RTLD_NOW | RTLD_LOCAL);
++    if (!g_game_assembly) {
++        RERROR("host", "dlopen %s failed: %s", ga_path.c_str(), ::dlerror());
++        return false;
++    }
++    if (void* sym = ::dlsym(g_game_assembly, "il2cpp_init")) {
++        ModuleRange range{};
++        range.target = reinterpret_cast<uintptr_t>(sym);
++        ::dl_iterate_phdr(find_module_range_cb, &range);
++        if (range.found) {
++            icalls::set_game_module(range.base, range.size);
++            RLOG("host", "GameAssembly.so at 0x%llx, %llu bytes", (unsigned long long)range.base,
++                 (unsigned long long)range.size);
++        }
++    }
++    RLOG("host", "loaded %s", ga_path.c_str());
++    player::timing::init();
++    return il2cpp::load(resolve_export, nullptr);
++}
++
++// bionic's backtrace() (<execinfo.h>) is API 33+; _Unwind_Backtrace ships with the NDK's unwinder
++// and works from the minSdk 24 floor.
++struct UnwindState {
++    void** frames;
++    size_t cap;
++    size_t count;
++};
++
++_Unwind_Reason_Code unwind_callback(struct _Unwind_Context* ctx, void* arg) {
++    auto* s = static_cast<UnwindState*>(arg);
++    if (s->count < s->cap) s->frames[s->count++] = reinterpret_cast<void*>(_Unwind_GetIP(ctx));
++    return _URC_NO_REASON;
++}
++
++int android_backtrace(void** frames, int max) {
++    UnwindState s{frames, static_cast<size_t>(max), 0};
++    _Unwind_Backtrace(unwind_callback, &s);
++    return static_cast<int>(s.count);
++}
++
++void on_crash_signal(int sig) {
++    if (g_in_crash.exchange(true)) ::_exit(3);
++    log_enter_emergency();
++    char phase[256];
++    icalls::current_phase_copy(phase, sizeof phase);
++    RERROR("native", "signal %d [%s]", sig, phase);
++    void* bt[32];
++    const int n = android_backtrace(bt, 32);
++    for (int i = 0; i < n; i++) {
++        Dl_info info{};
++        if (::dladdr(bt[i], &info) && info.dli_fname) {
++            const uintptr_t off = uintptr_t(bt[i]) - uintptr_t(info.dli_fbase);
++            RERROR("native", "    %s+0x%llx (%s)", info.dli_fname, (unsigned long long)off,
++                   info.dli_sname ? info.dli_sname : "?");
++        } else {
++            RERROR("native", "    0x%llx", (unsigned long long)uintptr_t(bt[i]));
++        }
++    }
++    ::_exit(3);
++}
++
++void android_install_crash_handlers() {
++    // Give crash signals their own alternate stack so stack overflow can still be reported,
++    // and warm up backtrace() once so it is already loaded outside signal context.
++    const long sys_stksz = ::sysconf(_SC_SIGSTKSZ);
++    const size_t alt_size = std::max<size_t>(64 * 1024, sys_stksz > 0 ? size_t(sys_stksz) : 0);
++    g_alt_stack.resize(alt_size);
++    stack_t ss{};
++    ss.ss_sp = g_alt_stack.data();
++    ss.ss_size = g_alt_stack.size();
++    ss.ss_flags = 0;
++    ::sigaltstack(&ss, nullptr);
++
++    void* warmup_bt[4];
++    (void)android_backtrace(warmup_bt, 4);
++
++    struct sigaction sa {};
++    sa.sa_handler = on_crash_signal;
++    sigemptyset(&sa.sa_mask);
++    sa.sa_flags = SA_ONSTACK;
++    ::sigaction(SIGSEGV, &sa, nullptr);
++    ::sigaction(SIGILL, &sa, nullptr);
++    ::sigaction(SIGBUS, &sa, nullptr);
++    ::sigaction(SIGFPE, &sa, nullptr);
++    ::sigaction(SIGABRT, &sa, nullptr);
++}
++
++[[noreturn]] void android_fast_exit(int rc) {
++    std::fflush(stdout);
++    ::_exit(rc);
++}
++
++host::Platform make_platform() {
++    host::Platform p;
++    p.path_sep = '/';
++    p.default_game_assembly = "GameAssembly.so";
++    p.full_path = &android_full_path;
++    p.exists = &android_exists;
++    p.is_dir = &android_is_dir;
++    p.make_dirs = &android_make_dirs;
++    p.chdir_to = &android_chdir_to;
++    p.fopen_rb = &android_fopen_rb;
++    p.fopen_wb = &android_fopen_wb;
++    p.remove_file_if_exists = &android_remove_file_if_exists;
++    p.sha256_file = &android_sha256_file;
++    p.exe_dir = &android_exe_dir;
++    p.get_env = &android_get_env;
++    p.set_env = &android_set_env;
++    p.find_data_dir = &android_find_data_dir;
++    p.list_plugins = &android_list_plugins;
++    p.to_unity_path = &android_to_unity_path;
++    p.install_crash_handlers = &android_install_crash_handlers;
++    p.set_plugins_dir = &android_set_plugins_dir;
++    p.find_plugin_callback = &find_plugin;
++    p.load_game_assembly = &android_load_game_assembly;
++    p.fast_exit = &android_fast_exit;
++    // In-process: run() must return to the JNI caller, not _exit the whole app.
++    p.allow_return = true;
++    return p;
++}
++
++}  // namespace
++
++// --- JNI entry points (io.xob0t.t2d.game.NativeEngine) -----------------------------------------
++
++extern "C" JNIEXPORT jstring JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeVersion(JNIEnv* env, jobject) {
++    const std::string digest = RADICAL_SHADER_SOURCES_DIGEST;
++    const std::string version = "radical-android " + digest.substr(0, 12);
++    return env->NewStringUTF(version.c_str());
++}
++
++extern "C" JNIEXPORT jboolean JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeSetup(JNIEnv* env, jobject,
++                                                                                     jstring files_dir) {
++    const char* s = env->GetStringUTFChars(files_dir, nullptr);
++    if (!s) return JNI_FALSE;
++    g_files_dir = s;
++    env->ReleaseStringUTFChars(files_dir, s);
++    // Headless defaults; an explicit value from the embedder wins.
++    if (!::getenv("RADICAL_WINDOW")) ::setenv("RADICAL_WINDOW", "hidden", 0);
++    if (!::getenv("RADICAL_AUDIO")) ::setenv("RADICAL_AUDIO", "null", 0);
++    android_make_dirs(g_files_dir);
++    RLOG("host", "android setup: files dir %s", g_files_dir.c_str());
++    return JNI_TRUE;
++}
++
++// Runs the shared host flow for `frames` frames on the calling thread; blocks until the run ends and
++// returns the process exit code the desktop host would have exited with (0 normal end, 1 runtime
++// error, 2 usage). Must be called from a background thread, never the UI thread.
++extern "C" JNIEXPORT jint JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeRun(JNIEnv* env, jobject,
++                                                                               jstring game_dir, jint frames) {
++    const char* g = env->GetStringUTFChars(game_dir, nullptr);
++    if (!g) return 2;
++    const std::string game = g;
++    env->ReleaseStringUTFChars(game_dir, g);
++    std::vector<std::string> args;
++    args.reserve(6);
++    args.push_back("--game");
++    args.push_back(game);
++    args.push_back("--work");
++    args.push_back(g_files_dir + "/radical-work");
++    args.push_back("--frames");
++    args.push_back(std::to_string(int(frames)));
++    RLOG("host", "android run: game=%s frames=%d", game.c_str(), int(frames));
++    const int rc = host::run(args, make_platform());
++    RLOG("host", "android run finished with %d", rc);
++    return jint(rc);
++}
+diff --git a/hosts/common/host_common.cpp b/hosts/common/host_common.cpp
+index d571715..34d19cd 100644
+--- a/hosts/common/host_common.cpp
++++ b/hosts/common/host_common.cpp
+@@ -660,6 +660,7 @@ int run(const std::vector<std::string>& args, const Platform& os) {
+     if (!opt.export_cg_jobs_dir.empty()) {
+         const int rc = export_cg_jobs(opt.export_cg_jobs_dir, os);
+         log_close();
++        if (os.allow_return) return rc;
+         os.fast_exit(rc);
+     }
+ 
+@@ -744,6 +745,7 @@ int run(const std::vector<std::string>& args, const Platform& os) {
+         RERROR("host", "the log file is incomplete: a write to it failed (exit 1)");
+         if (rc == 0) rc = 1;
+     }
++    if (os.allow_return) return rc;
+     os.fast_exit(rc);
+ }
+ 
+diff --git a/hosts/common/host_common.h b/hosts/common/host_common.h
+index d9dfa24..fc110f3 100644
+--- a/hosts/common/host_common.h
++++ b/hosts/common/host_common.h
+@@ -57,6 +57,10 @@ struct Platform {
+ 
+     // Flushes stdout and terminates the process immediately without running destructors/atexit.
+     [[noreturn]] void (*fast_exit)(int rc) = nullptr;
++
++    // In-process hosts (Android's libradical.so) let run() return the exit code instead of ending the
++    // whole process; the desktop hosts keep fast_exit so their exit path never runs static destructors.
++    bool allow_return = false;
+ };
+ 
+ // Portable software SHA-256 of a file using `os.fopen_rb` (lowercase hex, or empty on failure).
+diff --git a/runtime/input/input.cmake b/runtime/input/input.cmake
+index 59b218d..0045416 100644
+--- a/runtime/input/input.cmake
++++ b/runtime/input/input.cmake
+@@ -18,6 +18,6 @@ if(WIN32)
+   target_link_libraries(radical_runtime PUBLIC winmm)
+ elseif(VITA)
+   target_sources(radical_runtime PRIVATE runtime/input/input_vita.cpp)  # sceCtrl and sceTouch
+-elseif(RADICAL_LINUX_X64)
++elseif(RADICAL_LINUX_X64 OR RADICAL_ANDROID)
+   target_sources(radical_runtime PRIVATE runtime/input/input_headless.cpp)  # null devices + RADICAL_INPUT_SCRIPT
+ endif()
+diff --git a/runtime/render/render.cmake b/runtime/render/render.cmake
+index 5d10e1d..cc42e01 100644
+--- a/runtime/render/render.cmake
++++ b/runtime/render/render.cmake
+@@ -195,4 +195,10 @@ elseif(RADICAL_LINUX_X64)
+     set(RADICAL_HAS_GPU FALSE)
+     message(STATUS "Radical Linux GPU backend: null (pass -DRADICAL_DXVK_NATIVE_DIR=<prefix> for DXVK-native D3D11)")
+   endif()
++elseif(RADICAL_ANDROID)
++  # Android phase 1: the null device, so the whole engine links and runs headless in-process.
++  # A GPU device (Vulkan / GLES) is future work; RADICAL_HAS_GPU keeps the GPU-only tests off it.
++  target_sources(radical_runtime PRIVATE runtime/gfx/null/device_null.cpp)
++  set(RADICAL_HAS_GPU FALSE)
++  message(STATUS "Radical Android GPU backend: null (Vulkan/GLES device is future work)")
+ endif()
+-- 
+2.39.5
+
+
+From a25882bf394195b6004092b483775f06181a778b Mon Sep 17 00:00:00 2001
+From: Player124413 <94734830+Player124413@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:05:45 +0000
+Subject: [PATCH 3/4] render: qualify ptrdiff_t in properties.cpp
+
+Unqualified ptrdiff_t does not resolve with strict libstdc++ (GCC 12);
+std::ptrdiff_t with <cstddef> is the same type on every toolchain, and
+the Android NDK build needs it too.
+---
+ runtime/render/properties.cpp | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/runtime/render/properties.cpp b/runtime/render/properties.cpp
+index 88a5377..5af345f 100644
+--- a/runtime/render/properties.cpp
++++ b/runtime/render/properties.cpp
+@@ -1,6 +1,7 @@
+ #include "render/properties.h"
+ 
+ #include <algorithm>
++#include <cstddef>
+ #include <cstring>
+ #include <deque>
+ #include <unordered_map>
+@@ -284,7 +285,7 @@ void PropValue::set_array(const float* values, size_t floats) {
+ PropValue& PropertySheet::find_or_add(int32_t id) {
+     const size_t idx = lower_bound_index(id);
+     if (idx < props_.size() && props_[idx].first == id) return props_[idx].second;
+-    auto it = props_.emplace(props_.begin() + ptrdiff_t(idx), id, PropValue());
++    auto it = props_.emplace(props_.begin() + std::ptrdiff_t(idx), id, PropValue());
+     ++layout_version_;
+     return it->second;
+ }
+@@ -303,7 +304,7 @@ void PropertySheet::set_float(int32_t id, float f) {
+         ++version_;
+         return;
+     }
+-    auto it = props_.emplace(props_.begin() + ptrdiff_t(idx), id, PropValue());
++    auto it = props_.emplace(props_.begin() + std::ptrdiff_t(idx), id, PropValue());
+     it->second.set_float(f);
+     ++version_;
+     ++layout_version_;
+@@ -324,7 +325,7 @@ void PropertySheet::set_vector(int32_t id, const float f[4]) {
+         ++version_;
+         return;
+     }
+-    auto it = props_.emplace(props_.begin() + ptrdiff_t(idx), id, PropValue());
++    auto it = props_.emplace(props_.begin() + std::ptrdiff_t(idx), id, PropValue());
+     it->second.set_vector(f);
+     ++version_;
+     ++layout_version_;
+@@ -353,7 +354,7 @@ void PropertySheet::set_texture(int32_t id, Texture* t) {
+         return;
+     }
+     const float st[4] = {1, 1, 0, 0};
+-    auto it = props_.emplace(props_.begin() + ptrdiff_t(idx), id, PropValue());
++    auto it = props_.emplace(props_.begin() + std::ptrdiff_t(idx), id, PropValue());
+     it->second.set_texture(t, st);
+     ++version_;
+     ++layout_version_;
+@@ -375,7 +376,7 @@ void PropertySheet::set_texture_st(int32_t id, const float st[4]) {
+         ++version_;
+         return;
+     }
+-    auto it = props_.emplace(props_.begin() + ptrdiff_t(idx), id, PropValue());
++    auto it = props_.emplace(props_.begin() + std::ptrdiff_t(idx), id, PropValue());
+     it->second.set_texture(nullptr, st);
+     ++version_;
+     ++layout_version_;
+@@ -391,7 +392,7 @@ void PropertySheet::set_array(int32_t id, const float* values, size_t floats) {
+ bool PropertySheet::erase(int32_t id) {
+     const size_t idx = lower_bound_index(id);
+     if (idx < props_.size() && props_[idx].first == id) {
+-        props_.erase(props_.begin() + ptrdiff_t(idx));
++        props_.erase(props_.begin() + std::ptrdiff_t(idx));
+         ++version_;
+         ++layout_version_;
+         return true;
+-- 
+2.39.5
+
+
+From c42217fab8f56d02763b35b8c5cb32bea7d089b1 Mon Sep 17 00:00:00 2001
+From: Player124413 <94734830+Player124413@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:31:44 +0000
+Subject: [PATCH 4/4] android: clang/bionic fixes for the NDK build
+
+clang rejects [[noreturn]] on the fast_exit function-pointer member of
+host::Platform (the attribute stays on each implementation), and bionic
+has no _SC_SIGSTKSZ: the crash-handler alt-stack sizes from SIGSTKSZ,
+which is a constant on Android and a sysconf() expression on glibc.
+---
+ hosts/android/android.cpp    | 8 ++++----
+ hosts/common/host_common.cpp | 1 +
+ hosts/common/host_common.h   | 4 +++-
+ 3 files changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/hosts/android/android.cpp b/hosts/android/android.cpp
+index 81c7242..14be104 100644
+--- a/hosts/android/android.cpp
++++ b/hosts/android/android.cpp
+@@ -307,10 +307,10 @@ void on_crash_signal(int sig) {
+ }
+ 
+ void android_install_crash_handlers() {
+-    // Give crash signals their own alternate stack so stack overflow can still be reported,
+-    // and warm up backtrace() once so it is already loaded outside signal context.
+-    const long sys_stksz = ::sysconf(_SC_SIGSTKSZ);
+-    const size_t alt_size = std::max<size_t>(64 * 1024, sys_stksz > 0 ? size_t(sys_stksz) : 0);
++    // Give crash signals their own alternate stack so stack overflow can still be reported, and
++    // warm up the unwinder once so it is already loaded outside signal context. bionic has no
++    // _SC_SIGSTKSZ; SIGSTKSZ is a constant there and a sysconf() expression on glibc.
++    const size_t alt_size = std::max<size_t>(64 * 1024, size_t(SIGSTKSZ));
+     g_alt_stack.resize(alt_size);
+     stack_t ss{};
+     ss.ss_sp = g_alt_stack.data();
+diff --git a/hosts/common/host_common.cpp b/hosts/common/host_common.cpp
+index 34d19cd..3b0076a 100644
+--- a/hosts/common/host_common.cpp
++++ b/hosts/common/host_common.cpp
+@@ -747,6 +747,7 @@ int run(const std::vector<std::string>& args, const Platform& os) {
+     }
+     if (os.allow_return) return rc;
+     os.fast_exit(rc);
++    return rc;  // unreachable (fast_exit never returns); keeps -Wreturn-type quiet without the attribute
+ }
+ 
+ }  // namespace radical::host
+diff --git a/hosts/common/host_common.h b/hosts/common/host_common.h
+index fc110f3..c526311 100644
+--- a/hosts/common/host_common.h
++++ b/hosts/common/host_common.h
+@@ -56,7 +56,9 @@ struct Platform {
+     bool (*load_game_assembly)(const std::string& ga_path) = nullptr;
+ 
+     // Flushes stdout and terminates the process immediately without running destructors/atexit.
+-    [[noreturn]] void (*fast_exit)(int rc) = nullptr;
++    // (No [[noreturn]] here: clang rejects the attribute on a function pointer; the implementations
++    // carry it on their definitions.)
++    void (*fast_exit)(int rc) = nullptr;
+ 
+     // In-process hosts (Android's libradical.so) let run() return the exit code instead of ending the
+     // whole process; the desktop hosts keep fast_exit so their exit path never runs static destructors.
+-- 
+2.39.5
+

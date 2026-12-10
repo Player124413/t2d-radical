@@ -21,6 +21,7 @@ Facts about one PC (which consoles and Vita host it uses, their locks, who else 
   - `coverage/` has the level and save runs.
   - `tools/atlas-repack/` is the texture pack.
   - `android/` is the Android port shell (launcher with game-file import, editable touch controls, GLES 2/3 render host); `scripts/android/` stages the texture pack and embeds CI-supplied zips into the app, with tests in `recovered/tests/test_stage_android.py` and `test_embed_zip.py`.
+  - `android/radical-android.patch` is the engine-side Android work (NDK build of Radical as `libradical.so`, `hosts/android` JNI, AArch64 icall thunks) applied by the `radical` workflow job on top of the pinned `Player124413/radical` revision; bump both together (`docs/android.md`, "The engine").
   - `docs/` has the results.
 - The tools find Radical through `RADICAL_ROOT`, or the sibling checkout `../radical`. They find the T2D Vita port through `T2D_PORT`, or `../t2d-no-fate-vita`. Both lookups go through `scripts/locate.py`. If Radical's `tools/api.json` versions change, update `API` in `locate.py` in the same PR as the port's side.
 - Run `recovered/build.py` without `--pack` and `--work`, since it sets both itself.
