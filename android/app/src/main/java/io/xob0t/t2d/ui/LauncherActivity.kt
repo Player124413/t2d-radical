@@ -3,6 +3,7 @@ package io.xob0t.t2d.ui
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -10,6 +11,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import io.xob0t.t2d.R
 import io.xob0t.t2d.game.GameImport
+import io.xob0t.t2d.game.NativeEngine
 
 /**
  * The game's launcher: play, import the player's own game files (SAF zip → verify → swap into
@@ -23,6 +25,21 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var statusView: TextView
     private lateinit var importButton: MaterialButton
     private var importing = false
+
+    /**
+     * First touch of libradical.so: loads it, runs the engine's one-time setup against the app's
+     * filesDir, and keeps the version string for the status line. Null when the library is absent
+     * (an APK built without the engine job) — everything else in the launcher still works.
+     */
+    private val engineVersion: String? by lazy {
+        if (!NativeEngine.isLoaded) {
+            Log.i(TAG, "engine: libradical.so absent")
+            null
+        } else {
+            NativeEngine.setup(filesDir.path)
+            NativeEngine.version.also { Log.i(TAG, "engine: ${it ?: "version unavailable"}") }
+        }
+    }
 
     private val pickGameZip = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -80,6 +97,7 @@ class LauncherActivity : AppCompatActivity() {
             GameImport.State.FAILED ->
                 getString(R.string.import_failed, s.detail ?: "unknown")
         }
+        engineVersion?.let { statusView.append(getString(R.string.launcher_engine, it)) }
         importButton.isEnabled = true
         importButton.setText(R.string.launcher_import)
     }
@@ -109,5 +127,9 @@ class LauncherActivity : AppCompatActivity() {
         packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
     } catch (e: Exception) {
         "?"
+    }
+
+    companion object {
+        private const val TAG = "T2D-Launcher"
     }
 }

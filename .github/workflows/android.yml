@@ -2,6 +2,10 @@
 # the regular build: the APK ships the built-in test scene. A manual dispatch with a game_zip_url
 # downloads that zip, embeds its native libraries (and data, size-capped) into the app, and builds
 # an APK with them inside (scripts/android/embed_zip.py).
+#
+# Job `radical` cross-compiles the Radical engine itself (libradical.so, arm64-v8a) from the pinned
+# engine revision plus android/radical-android.patch; both APK jobs put it into jniLibs so the
+# launcher can load it (io.xob0t.t2d.game.NativeEngine).
 name: Android
 
 on:
@@ -39,14 +43,63 @@ jobs:
       - name: Embed tests (synthetic zips)
         run: python -I -B -m unittest discover -s recovered/tests -p "test_embed_zip.py" -v
 
+  # The Radical engine as libradical.so: the pinned engine revision with android/radical-android.patch
+  # applied (the Android host, AArch64 icall thunks and NDK build live in that patch), cross-compiled
+  # with the NDK for arm64-v8a. Runs in parallel with `test`; both APK jobs package the result.
+  radical:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout t2d-radical
+        uses: actions/checkout@v4
+
+      - name: Checkout Radical (pinned revision)
+        uses: actions/checkout@v4
+        with:
+          repository: Player124413/radical
+          ref: 5a7b1a8e1091d48a5473e8303609eb0acc8370ff
+          path: radical
+
+      - name: Apply the Android host patch
+        working-directory: radical
+        run: |
+          git config user.email ci@t2d.local
+          git config user.name t2d-ci
+          git am --3way "$GITHUB_WORKSPACE/android/radical-android.patch"
+
+      - name: Install the Android NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;26.1.10909125"
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/26.1.10909125" >> "$GITHUB_ENV"
+
+      - name: Build libradical.so
+        run: |
+          cmake -G Ninja -B radical/build-android -S radical \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build radical/build-android --target radical
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libradical-arm64
+          path: radical/build-android/libradical.so
+          if-no-files-found: error
+
   build:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, radical]
     # A dispatch that supplies a game zip builds the embedded APK instead (job `embed`).
     if: github.event_name != 'workflow_dispatch' || inputs.game_zip_url == null || inputs.game_zip_url == ''
     steps:
       - name: Checkout t2d-radical
         uses: actions/checkout@v4
+
+      - name: Fetch libradical.so
+        uses: actions/download-artifact@v4
+        with:
+          name: libradical-arm64
+          path: android/app/src/main/jniLibs/arm64-v8a
 
       - uses: actions/setup-java@v4
         with:
@@ -108,10 +161,16 @@ jobs:
   embed:
     if: github.event_name == 'workflow_dispatch' && inputs.game_zip_url != null && inputs.game_zip_url != ''
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, radical]
     steps:
       - name: Checkout t2d-radical
         uses: actions/checkout@v4
+
+      - name: Fetch libradical.so
+        uses: actions/download-artifact@v4
+        with:
+          name: libradical-arm64
+          path: android/app/src/main/jniLibs/arm64-v8a
 
       - name: Download the game zip
         env:

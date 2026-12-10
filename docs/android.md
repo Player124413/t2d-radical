@@ -157,13 +157,47 @@ So: **library in the APK** = workflow dispatch with the link; **game files on th
 launcher's import. Both halves share the same verification idea, and `assets/embedded/libs.txt`
 is where the engine's `System.loadLibrary` list will come from.
 
+## The engine (`libradical.so`)
+
+The Radical engine itself builds for Android in CI (workflow job **`radical`**):
+
+1. checkout of `Player124413/radical` at the pinned revision in `.github/workflows/android.yml`;
+2. `git am android/radical-android.patch` — the engine-side Android work: the `RADICAL_ANDROID`
+   CMake platform (NDK, arm64-v8a only, PIC), `hosts/android/` (JNI over the shared host flow),
+   AArch64 icall thunks (`stubs_arm64.cpp`) with the AAPCS64 struct-return rules, and
+   `Platform::allow_return` so the in-process host returns instead of `_exit`ing the app. The
+   patch is generated with `git format-patch` from that work and applies with `git am --3way`;
+3. NDK r26b (`sdkmanager "ndk;26.1.10909125"`), `android.toolchain.cmake`, `arm64-v8a`,
+   `ANDROID_PLATFORM=android-24` → `libradical.so`, uploaded as artifact `libradical-arm64`;
+4. both APK jobs (`build`, `embed`) download it into `src/main/jniLibs/arm64-v8a/` before Gradle,
+   so every debug APK ships the engine.
+
+On the Kotlin side, `io.xob0t.t2d.game.NativeEngine` loads the library (optional — an APK without
+it still works), exposes `version`/`setup`/`run`, and the launcher shows
+`· движок radical-android <digest>` on the status line (logcat: `T2D-Launcher`, `T2D-Native`).
+`run(gameDir, frames)` is the desktop host flow on the calling thread (background only) and
+returns its exit code; work output lands in `<filesDir>/radical-work/`.
+
+**Phase 1 is headless**: the engine runs with the null GPU device, null audio and headless input —
+the whole runtime compiles, links and boots on arm64, and `GameAssembly.so` will `dlopen` once an
+AArch64 game build exists. It draws nothing yet; the demo renderer in `GameActivity` is untouched.
+The engine-side notes (`docs/android-engine.md` — JNI table, build command, phase-1 scope) travel
+inside `android/radical-android.patch` and land in the Radical checkout when the patch is applied.
+
+**Updating the pin:** rebase the engine work in a Radical checkout, regenerate
+`android/radical-android.patch` (`git format-patch <base>..android/ndk-host --stdout`), and bump
+`ref:` in the workflow to the new base revision.
+
 ## What's left
 
-1. **The engine target.** Radical has no Android/GLES backend today (checked: no such branch in
-   `xob0t/radical`). The integration contract is `render.GameRenderer`: a Radical Android target
-   implements `init`/`resize`/`draw`/`dispose` on this thread, GLES 2/3 through `GlCaps`, and the
+1. **GPU + present.** The engine target now *builds and runs* on Android (headless, above); what
+   it lacks is a device (Vulkan or GLES) and a present path into the launcher's `Surface`. The
+   integration contract stays `render.GameRenderer`: the Radical Android target implements
+   `init`/`resize`/`draw`/`dispose` on this thread, GLES 2/3 through `GlCaps`, and the
    launcher/input/pacing/staging around it stay as they are. T2D's own recovered passes
    (`recovered/passes/`) then feed the same quad-batch path.
+   **AArch64 game code** is the other half: `dn2cpp`/the recovered pipeline target Windows x64 and
+   Vita armv7 today, so `GameAssembly.so` for Android is its own task.
 2. **Texture-pack rendering.** `stage_data.py` puts the pack in assets; the renderer that decodes
    Radical's format-8 pages and draws them belongs with the engine target.
 3. **Audio.** Not in the shell yet; the engine's audio brings it.

@@ -26,10 +26,10 @@ The prebuilt Vita base (`eboot.bin`, title ID `TNFR00001`) is built with Radical
 
 The Android port shell is [`android/`](android/) — a launcher, a fully editable touch-control layout (drag/pinch editor, presets, per-control action/size/opacity/sensitivity/dead zone), and an OpenGL ES 2.0/3.0 render host that holds a locked frame rate: vsync-aligned or nanosecond-grid pacing, dynamic resolution, zero per-frame allocation. [docs/android.md](docs/android.md) describes the architecture.
 
-- **Build:** JDK 17 + Gradle 8.7 → `cd android && gradle assembleDebug`. CI (`.github/workflows/android.yml`) builds the debug APK and runs the staging tests on every change under `android/`.
+- **Build:** JDK 17 + Gradle 8.7 → `cd android && gradle assembleDebug`. CI (`.github/workflows/android.yml`) builds the debug APK, cross-compiles the Radical engine (`libradical.so`, arm64-v8a, NDK) from the pinned engine revision + `android/radical-android.patch`, and runs the staging tests on every change under `android/`.
 - **Stage game data:** `python -I scripts/android/stage_data.py` copies a verified texture pack (`manifest.bin` + `pages.bin`) into the APK's assets; `--dry-run` checks without writing.
 - **Game files:** the launcher imports your own game zip (verified against the known build, swapped atomically into app storage), and a manual workflow dispatch with `game_zip_url` embeds a zip's native `.so` libraries into the APK (`scripts/android/embed_zip.py`, artifact `t2d-radical-embedded-apk`).
-- **Engine:** the engine target plugs into `render.GameRenderer` (`init`/`resize`/`draw`/`dispose` on the render thread); until Radical grows an Android backend the APK runs the built-in test scene through the whole input/render/perf stack.
+- **Engine:** `libradical.so` (the Radical runtime, AArch64) is built into every APK by CI and loaded through `io.xob0t.t2d.game.NativeEngine`; phase 1 runs it headless (null GPU/audio, player loop + `GameAssembly.so` dlopen when an AArch64 game build exists). The GPU/present half plugs into `render.GameRenderer` (`init`/`resize`/`draw`/`dispose` on the render thread) — until that lands the APK draws the built-in test scene through the whole input/render/perf stack.
 
 ## Performance
 
