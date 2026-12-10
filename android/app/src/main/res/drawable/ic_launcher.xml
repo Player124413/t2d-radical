@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Dark plate with rounded corners. -->
+    <path
+        android:fillColor="#0D1117"
+        android:pathData="M20,0 H88 A20,20 0 0 1 108,20 V88 A20,20 0 0 1 88,108 H20 A20,20 0 0 1 0,88 V20 A20,20 0 0 1 20,0 Z" />
+
+    <!-- Crimson T. -->
+    <path
+        android:fillColor="#E53935"
+        android:pathData="M26,26 H82 V41 H60 V82 H48 V41 H26 Z" />
+
+    <!-- Chrome underline. -->
+    <path
+        android:fillColor="#8B949E"
+        android:pathData="M30,88 H78 V93 H30 Z" />
+</vector>

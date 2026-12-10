@@ -22,6 +22,15 @@ Build a ready-to-install PS Vita VPK from your own PC install of Terminator 2D: 
 
 The prebuilt Vita base (`eboot.bin`, title ID `TNFR00001`) is built with Radical's clean-room zero-Unity `dn2cpp` AOT runtime and open `vitasdk` — **no Unity `libil2cpp`, no `global-metadata.dat`, no Sony SDK, and no game files** are in this repo. GitHub Pages fetches and SHA-256/manifest-verifies `t2d-web-base.tar.gz` from [GitHub Releases](https://github.com/xob0t/t2d-radical/releases) at deploy time.
 
+## Android
+
+The Android port shell is [`android/`](android/) — a launcher, a fully editable touch-control layout (drag/pinch editor, presets, per-control action/size/opacity/sensitivity/dead zone), and an OpenGL ES 2.0/3.0 render host that holds a locked frame rate: vsync-aligned or nanosecond-grid pacing, dynamic resolution, zero per-frame allocation. [docs/android.md](docs/android.md) describes the architecture.
+
+- **Build:** JDK 17 + Gradle 8.7 → `cd android && gradle assembleDebug`. CI (`.github/workflows/android.yml`) builds the debug APK and runs the staging tests on every change under `android/`.
+- **Stage game data:** `python -I scripts/android/stage_data.py` copies a verified texture pack (`manifest.bin` + `pages.bin`) into the APK's assets; `--dry-run` checks without writing.
+- **Game files:** the launcher imports your own game zip (verified against the known build, swapped atomically into app storage), and a manual workflow dispatch with `game_zip_url` embeds a zip's native `.so` libraries into the APK (`scripts/android/embed_zip.py`, artifact `t2d-radical-embedded-apk`).
+- **Engine:** the engine target plugs into `render.GameRenderer` (`init`/`resize`/`draw`/`dispose` on the render thread); until Radical grows an Android backend the APK runs the built-in test scene through the whole input/render/perf stack.
+
 ## Performance
 
 Measured, not estimated. Each figure names the build it comes from.
@@ -59,7 +68,8 @@ The current release, v0.4.0 (2026-12-05), carries these audio fixes; v0.3.0 coul
 - `tools/atlas-repack/`: repacks T2D's twelve 4096² atlases into Radical's format 8 LZ4 texture pack container and manifest ([docs/atlas-repack.md](docs/atlas-repack.md)).
 - `scripts/vita/`: `build.py` (builds T2D's Vita VPK with `dn2cpp`, the Vita's only backend, and runs it on Vita3K or console), `stage_data.py` (stages T2D's data and verified texture packs), `stage_web.py` (stages/bundles the browser builder), and `scripts/input/` (input scripts for menus and levels).
 - `coverage/`: level coverage runs (all 19 levels on PC), save round-trip checks, and test harnesses.
-- `docs/`: measured results and notes for the recovered build, coverage, performance, Vita probes, and Vita hardware/Vita3K runs ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md)).
+- `android/` and `scripts/android/`: the Android port — launcher, editable touch controls, GLES 2/3 render host with a 60 FPS pacer and dynamic resolution, plus the texture-pack → assets stager (`stage_data.py`) and its tests ([docs/android.md](docs/android.md)).
+- `docs/`: measured results and notes for the recovered build, coverage, performance, Vita probes, Vita hardware/Vita3K runs, and the Android port ([recovered.md](docs/recovered.md), [coverage.md](docs/coverage.md), [performance.md](docs/performance.md), [vita-engine.md](docs/vita-engine.md), [vita.md](docs/vita.md), [android.md](docs/android.md)).
 
 Nothing from the game is in this repo. The recovered pipeline, atlas repack, Vita staging tools, and browser builder all verify your install's build identity (`GameAssembly.dll` and `global-metadata.dat` SHA-256); a direct `radical.exe` run of the shipped PC binary does not.
 
