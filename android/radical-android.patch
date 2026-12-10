@@ -1,7 +1,7 @@
 From 1005e8ef57a6b293de80ffc455946c43da7e7d49 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:32 +0000
-Subject: [PATCH 1/3] scripting: AArch64 icall thunks and AAPCS64 struct-return
+Subject: [PATCH 1/4] scripting: AArch64 icall thunks and AAPCS64 struct-return
  rules
 
 stubs_arm64.cpp is the counterpart of stubs_sysv_x64.cpp: the same mmap'd
@@ -398,7 +398,7 @@ index 0000000..2d12f3d
 From e4307d9cc7c72c18137d9a08d45f79adbccdfb2c Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 2/3] android: NDK build of the engine as libradical.so
+Subject: [PATCH 2/4] android: NDK build of the engine as libradical.so
  (arm64-v8a, headless)
 
 CMake gains RADICAL_ANDROID (NDK android.toolchain.cmake, arm64-v8a only):
@@ -1081,7 +1081,7 @@ index 5d10e1d..cc42e01 100644
 From a25882bf394195b6004092b483775f06181a778b Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 3/3] render: qualify ptrdiff_t in properties.cpp
+Subject: [PATCH 3/4] render: qualify ptrdiff_t in properties.cpp
 
 Unqualified ptrdiff_t does not resolve with strict libstdc++ (GCC 12);
 std::ptrdiff_t with <cstddef> is the same type on every toolchain, and
@@ -1156,6 +1156,71 @@ index 88a5377..5af345f 100644
          ++version_;
          ++layout_version_;
          return true;
+-- 
+2.39.5
+
+
+From c42217fab8f56d02763b35b8c5cb32bea7d089b1 Mon Sep 17 00:00:00 2001
+From: Player124413 <94734830+Player124413@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:31:44 +0000
+Subject: [PATCH 4/4] android: clang/bionic fixes for the NDK build
+
+clang rejects [[noreturn]] on the fast_exit function-pointer member of
+host::Platform (the attribute stays on each implementation), and bionic
+has no _SC_SIGSTKSZ: the crash-handler alt-stack sizes from SIGSTKSZ,
+which is a constant on Android and a sysconf() expression on glibc.
+---
+ hosts/android/android.cpp    | 8 ++++----
+ hosts/common/host_common.cpp | 1 +
+ hosts/common/host_common.h   | 4 +++-
+ 3 files changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/hosts/android/android.cpp b/hosts/android/android.cpp
+index 81c7242..14be104 100644
+--- a/hosts/android/android.cpp
++++ b/hosts/android/android.cpp
+@@ -307,10 +307,10 @@ void on_crash_signal(int sig) {
+ }
+ 
+ void android_install_crash_handlers() {
+-    // Give crash signals their own alternate stack so stack overflow can still be reported,
+-    // and warm up backtrace() once so it is already loaded outside signal context.
+-    const long sys_stksz = ::sysconf(_SC_SIGSTKSZ);
+-    const size_t alt_size = std::max<size_t>(64 * 1024, sys_stksz > 0 ? size_t(sys_stksz) : 0);
++    // Give crash signals their own alternate stack so stack overflow can still be reported, and
++    // warm up the unwinder once so it is already loaded outside signal context. bionic has no
++    // _SC_SIGSTKSZ; SIGSTKSZ is a constant there and a sysconf() expression on glibc.
++    const size_t alt_size = std::max<size_t>(64 * 1024, size_t(SIGSTKSZ));
+     g_alt_stack.resize(alt_size);
+     stack_t ss{};
+     ss.ss_sp = g_alt_stack.data();
+diff --git a/hosts/common/host_common.cpp b/hosts/common/host_common.cpp
+index 34d19cd..3b0076a 100644
+--- a/hosts/common/host_common.cpp
++++ b/hosts/common/host_common.cpp
+@@ -747,6 +747,7 @@ int run(const std::vector<std::string>& args, const Platform& os) {
+     }
+     if (os.allow_return) return rc;
+     os.fast_exit(rc);
++    return rc;  // unreachable (fast_exit never returns); keeps -Wreturn-type quiet without the attribute
+ }
+ 
+ }  // namespace radical::host
+diff --git a/hosts/common/host_common.h b/hosts/common/host_common.h
+index fc110f3..c526311 100644
+--- a/hosts/common/host_common.h
++++ b/hosts/common/host_common.h
+@@ -56,7 +56,9 @@ struct Platform {
+     bool (*load_game_assembly)(const std::string& ga_path) = nullptr;
+ 
+     // Flushes stdout and terminates the process immediately without running destructors/atexit.
+-    [[noreturn]] void (*fast_exit)(int rc) = nullptr;
++    // (No [[noreturn]] here: clang rejects the attribute on a function pointer; the implementations
++    // carry it on their definitions.)
++    void (*fast_exit)(int rc) = nullptr;
+ 
+     // In-process hosts (Android's libradical.so) let run() return the exit code instead of ending the
+     // whole process; the desktop hosts keep fast_exit so their exit path never runs static destructors.
 -- 
 2.39.5
 
