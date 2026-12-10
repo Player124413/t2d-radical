@@ -47,8 +47,30 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build debug APK
+        id: build
         working-directory: android
-        run: gradle --no-daemon assembleDebug
+        run: |
+          set -o pipefail
+          gradle --no-daemon assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log" | tail -120
+
+      # The job's raw log lives on blob storage; surface the compiler's own lines as
+      # annotations so the failure is readable from the API without it.
+      - name: Surface build errors
+        if: failure() && steps.build.outcome == 'failure'
+        run: |
+          LOG="$RUNNER_TEMP/gradle.log"
+          {
+            echo '### Gradle build failed'
+            echo '```'
+            grep -E '^e: |error:|FAILURE:|\* What went wrong|\* Try:' -A3 "$LOG" | head -300 || tail -300 "$LOG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^e: ' "$LOG" | head -40 | sed 's/^/::error::/' || true
+          grep -E 'error:' "$LOG" | grep -v '^::error' | head -40 | sed 's/^/::error::/' || true
+          if ! grep -qE '^e: |error:' "$LOG"; then
+            echo '::error::Gradle failed without a compiler line; see the step log'
+            grep -E 'FAILURE:|\* What went wrong' -A6 "$LOG" | head -40 | sed 's/^/::error::/' || true
+          fi
 
       - name: Validate resource XML
         run: |
