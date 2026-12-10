@@ -10,6 +10,14 @@
     <string name="launcher_settings">Настройки</string>
     <string name="launcher_about">Об игре</string>
     <string name="launcher_version">Андроид-порт v%1$s</string>
+    <string name="launcher_import">Импорт файлов игры</string>
+    <string name="import_running">Импорт… может занять минуту</string>
+    <string name="import_none">Данные игры ещё не импортированы</string>
+    <string name="import_ok">Данные игры готовы · %1$s</string>
+    <string name="import_ok_unverified">Данные импортированы (сборка не проверена)</string>
+    <string name="import_not_found">В архиве не найдены игровые файлы</string>
+    <string name="import_wrong_build">Неподдерживаемая сборка игры в архиве</string>
+    <string name="import_failed">Ошибка импорта: %1$s</string>
     <string name="about_title">Об игре</string>
     <string name="about_body">T2D Radical на Android: оболочка движка Radical с лаунчером, полностью редактируемым сенсорным управлением и рендером OpenGL ES 2.0/3.0 с динамическим разрешением и стабильными 60 FPS. Игровые данные раскладываются скриптом scripts/android/stage_data.py. В этой сборке идёт встроенная тестовая сцена; движок Radical подключается через GameRenderer.</string>
 

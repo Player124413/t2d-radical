@@ -39,6 +39,7 @@ change under `android/`, `scripts/android/` or the workflow itself.
 | `render.FramePacer` / `FrameStats` / `DynamicScaler` | The 60 FPS machinery (below). |
 | `gl.GlCaps` / `gl.ShaderProgram` | Context capability query, shader compile/link with full logs, precision headers. |
 | `input.*` | Touch model, codec, store, live overlay and the editor view. |
+| `game.GameImport` | Launcher-side zip import: safe extract, build-identity verify, atomic swap, status. |
 | `settings.GameSettings` | `RenderConfig` snapshotting from preferences. |
 
 ## Touch controls (editable)
@@ -116,6 +117,45 @@ bytes and the packer version; the container must be a regular file; when Radical
 engine refuses stops the staging. The output carries `stage.json` (sizes, SHA-256s, provenance).
 Re-running the same pack reports `unchanged` and rewrites nothing (`--force` overrides),
 `--dry-run` checks and lists only.
+
+## Importing game files (the launcher)
+
+The launcher's **Import game files** button opens the system file picker (`ACTION_OPEN_DOCUMENT`,
+any file — you point it at the game zip) and runs `game.GameImport`:
+
+1. the archive is copied to cache, then extracted to `filesDir/game.tmp-<n>` — every entry's
+   canonical path must stay inside the temp folder (zip-slip refused), total expansion capped at
+   6 GiB;
+2. the extract is verified the way every tool in this repo verifies a game before reading it
+   (`tools/port.py`): `GameAssembly.dll` + `global-metadata.dat` must both hash to a known build
+   (Steam `24040403` today). An archive with only the Unity `*_Data` folder imports as
+   "unverified" — kept, usable, just unproven; identity files that don't match are refused;
+3. only after verification is the temp folder swapped into `filesDir/game` — a failed or
+   interrupted import never leaves a half-written game behind;
+4. the status line under the launcher buttons re-reads the stored state on every resume
+   (`GameImport.status`), so deleting files behind the app's back shows "not imported".
+
+`GameImport.dataDir(context)` is the path the engine target will read (`…/Terminator 2D NO FATE_Data`).
+
+## Embedding a zip in CI (the workflow half)
+
+A manual run of the **Android** workflow with the `game_zip_url` input builds an APK with the
+zip's contents inside:
+
+1. the runner downloads the URL (curl, retries, 30 min cap);
+2. `scripts/android/embed_zip.py` embeds:
+   - **`*.so` → `src/main/jniLibs/<abi>/`** — the ABI comes from the library's own ELF header
+     (`e_machine`), falling back to a known ABI folder in the path; a library not named `lib*.so`
+     is renamed to one, and the loadable base names land in `assets/embedded/libs.txt`;
+   - **Unity `*_Data/` content → `assets/game/`** — only with `--data` (the workflow passes it)
+     and only up to `--max-data-mb` (768 MiB by default): past that the launcher's own import is
+     the right channel. Everything else in the zip is listed, never copied;
+   - zip-slip refused, nothing recognizable → the run fails instead of shipping an unchanged APK;
+3. Gradle builds, the artifact `t2d-radical-embedded-apk` comes out of the run.
+
+So: **library in the APK** = workflow dispatch with the link; **game files on the device** = the
+launcher's import. Both halves share the same verification idea, and `assets/embedded/libs.txt`
+is where the engine's `System.loadLibrary` list will come from.
 
 ## What's left
 

@@ -24,7 +24,10 @@
         android:layout_height="match_parent"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="32dp">
+        android:paddingStart="28dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="28dp"
+        android:paddingBottom="16dp">
 
         <TextView
             android:layout_width="wrap_content"
@@ -32,72 +35,114 @@
             android:letterSpacing="0.06"
             android:text="@string/launcher_title"
             android:textColor="@android:color/white"
-            android:textSize="42sp"
+            android:textSize="36sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:letterSpacing="0.28"
             android:text="@string/launcher_subtitle"
             android:textColor="@color/t2d_red"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <Space
             android:layout_width="match_parent"
-            android:layout_height="40dp" />
+            android:layout_height="24dp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_play"
             android:layout_width="match_parent"
-            android:layout_height="64dp"
-            android:layout_marginStart="48dp"
-            android:layout_marginEnd="48dp"
-            android:layout_marginBottom="14dp"
+            android:layout_height="58dp"
+            android:layout_marginStart="40dp"
+            android:layout_marginEnd="40dp"
+            android:layout_marginBottom="12dp"
             android:letterSpacing="0.12"
             android:text="@string/launcher_play"
             android:textAllCaps="false"
-            android:textSize="20sp"
+            android:textSize="18sp"
             android:textStyle="bold"
             app:backgroundTint="@color/t2d_red"
             app:cornerRadius="12dp" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_controls"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:layout_marginStart="48dp"
-            android:layout_marginEnd="48dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="40dp"
+            android:layout_marginEnd="40dp"
             android:layout_marginBottom="10dp"
-            android:text="@string/launcher_controls"
-            android:textAllCaps="false"
-            android:textSize="15sp"
-            app:backgroundTint="#1C222B"
-            app:cornerRadius="12dp" />
+            android:orientation="horizontal">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_settings"
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_import"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginEnd="5dp"
+                android:layout_weight="1"
+                android:text="@string/launcher_import"
+                android:textAllCaps="false"
+                android:textSize="13sp"
+                app:backgroundTint="#1C222B"
+                app:cornerRadius="10dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_controls"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="5dp"
+                android:layout_weight="1"
+                android:text="@string/launcher_controls"
+                android:textAllCaps="false"
+                android:textSize="13sp"
+                app:backgroundTint="#1C222B"
+                app:cornerRadius="10dp" />
+        </LinearLayout>
+
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:layout_marginStart="48dp"
-            android:layout_marginEnd="48dp"
-            android:layout_marginBottom="10dp"
-            android:text="@string/launcher_settings"
-            android:textAllCaps="false"
-            android:textSize="15sp"
-            app:backgroundTint="#1C222B"
-            app:cornerRadius="12dp" />
+            android:layout_height="wrap_content"
+            android:layout_marginStart="40dp"
+            android:layout_marginEnd="40dp"
+            android:orientation="horizontal">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_about"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:text="@string/launcher_about"
-            android:textAllCaps="false"
-            android:textSize="15sp" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_settings"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginEnd="5dp"
+                android:layout_weight="1"
+                android:text="@string/launcher_settings"
+                android:textAllCaps="false"
+                android:textSize="13sp"
+                app:backgroundTint="#1C222B"
+                app:cornerRadius="10dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_about"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="5dp"
+                android:layout_weight="1"
+                android:text="@string/launcher_about"
+                android:textAllCaps="false"
+                android:textSize="13sp"
+                app:backgroundTint="#1C222B"
+                app:cornerRadius="10dp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/launcher_data_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:shadowColor="#80000000"
+            android:shadowRadius="4"
+            android:text="@string/import_none"
+            android:textColor="@color/t2d_text_dim"
+            android:textSize="12sp" />
     </LinearLayout>
 
     <TextView
@@ -105,7 +150,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|start"
-        android:layout_margin="14dp"
+        android:layout_margin="12dp"
         android:alpha="0.75"
         android:fontFamily="monospace"
         android:textColor="@color/t2d_text_dim"

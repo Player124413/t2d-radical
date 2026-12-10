@@ -1,17 +1,23 @@
-# Builds the Android port (android/) and runs the staging tests. No game data is needed: the APK
-# ships the built-in test scene; scripts/android/stage_data.py stages the texture pack when a
-# release build wants the real art.
+# Builds the Android port (android/) and runs the staging/embed tests. No game data is needed for
+# the regular build: the APK ships the built-in test scene. A manual dispatch with a game_zip_url
+# downloads that zip, embeds its native libraries (and data, size-capped) into the app, and builds
+# an APK with them inside (scripts/android/embed_zip.py).
 name: Android
 
 on:
   push:
     branches: ['main']
     paths: ['android/**', 'scripts/android/**', 'recovered/tests/test_stage_android.py',
-            '.github/workflows/android.yml']
+            'recovered/tests/test_embed_zip.py', '.github/workflows/android.yml']
   pull_request:
     paths: ['android/**', 'scripts/android/**', 'recovered/tests/test_stage_android.py',
-            '.github/workflows/android.yml']
+            'recovered/tests/test_embed_zip.py', '.github/workflows/android.yml']
   workflow_dispatch:
+    inputs:
+      game_zip_url:
+        description: 'URL of a zip with the game (native .so libraries and/or Unity *_Data files) to embed into the APK'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -30,9 +36,14 @@ jobs:
       - name: Stage-data tests (synthetic packs)
         run: python -I -B -m unittest discover -s recovered/tests -p "test_stage_android.py" -v
 
+      - name: Embed tests (synthetic zips)
+        run: python -I -B -m unittest discover -s recovered/tests -p "test_embed_zip.py" -v
+
   build:
     runs-on: ubuntu-latest
     needs: test
+    # A dispatch that supplies a game zip builds the embedded APK instead (job `embed`).
+    if: github.event_name != 'workflow_dispatch' || inputs.game_zip_url == null || inputs.game_zip_url == ''
     steps:
       - name: Checkout t2d-radical
         uses: actions/checkout@v4
@@ -90,5 +101,64 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: t2d-radical-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  # Manual dispatch with game_zip_url: download → embed → build an APK with the library inside.
+  embed:
+    if: github.event_name == 'workflow_dispatch' && inputs.game_zip_url != null && inputs.game_zip_url != ''
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout t2d-radical
+        uses: actions/checkout@v4
+
+      - name: Download the game zip
+        env:
+          GAME_ZIP_URL: ${{ inputs.game_zip_url }}
+        run: |
+          curl -fL --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 1800 \
+            -o "$RUNNER_TEMP/game.zip" "$GAME_ZIP_URL"
+          ls -lh "$RUNNER_TEMP/game.zip"
+
+      - name: Embed libraries and data into the app
+        run: python3 scripts/android/embed_zip.py "$RUNNER_TEMP/game.zip" --app android/app --data
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APK with the embedded library
+        id: build
+        working-directory: android
+        run: |
+          set -o pipefail
+          gradle --no-daemon assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log" | tail -120
+
+      - name: Surface build errors
+        if: failure() && steps.build.outcome == 'failure'
+        run: |
+          LOG="$RUNNER_TEMP/gradle.log"
+          {
+            echo '### Gradle build failed'
+            echo '```'
+            grep -E '^e: |error:|FAILURE:|\* What went wrong|\* Try:' -A3 "$LOG" | head -300 || tail -300 "$LOG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^e: ' "$LOG" | head -40 | sed 's/^/::error::/' || true
+          grep -E 'error:' "$LOG" | grep -v '^::error' | head -40 | sed 's/^/::error::/' || true
+          if ! grep -qE '^e: |error:' "$LOG"; then
+            echo '::error::Gradle failed without a compiler line; see the step log'
+            grep -E 'FAILURE:|\* What went wrong' -A6 "$LOG" | head -40 | sed 's/^/::error::/' || true
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t2d-radical-embedded-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
