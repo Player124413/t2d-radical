@@ -80,8 +80,11 @@ class EglCore {
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val num = IntArray(1)
-        // (display, attribs, configs, configs_offset, num_config, num_config_out, offset)
-        return if (EGL14.eglChooseConfig(display, attribs, configs, 0, 1, num, 0) && num[0] > 0) {
+        // (dpy, attrib_list, attrib_listOffset, configs, configsOffset, config_size,
+        //  num_config, num_configOffset)
+        return if (EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0) &&
+            num[0] > 0
+        ) {
             configs[0]
         } else null
     }

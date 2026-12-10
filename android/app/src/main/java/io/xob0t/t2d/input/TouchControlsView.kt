@@ -257,10 +257,7 @@ class TouchControlsView @JvmOverloads constructor(
     private fun haptic() {
         if (!hapticsEnabled) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            performHapticFeedback(
-                HapticFeedbackConstants.CONFIRM,
-                HapticFeedbackConstants.IGNORE_GLOBAL_SETTING
-            )
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         } else {
             @Suppress("DEPRECATION")
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
