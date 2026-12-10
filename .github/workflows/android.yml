@@ -78,31 +78,31 @@ jobs:
           test -f "$NDK_ROOT/build/cmake/android.toolchain.cmake"
           echo "ANDROID_NDK_ROOT=$NDK_ROOT" >> "$GITHUB_ENV"
 
+      # On failure the compiler's own lines go into ::error:: annotations (readable through the API
+      # from outside the runner; the raw log lives on blob storage) and into the step summary.
       - name: Build libradical.so
         run: |
-          set -o pipefail
+          LOG="$RUNNER_TEMP/radical-build.log"
+          set +e
           {
             cmake -G Ninja -B radical/build-android -S radical \
               -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
               -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
               -DCMAKE_BUILD_TYPE=RelWithDebInfo &&
             cmake --build radical/build-android --target radical
-          } 2>&1 | tee "$RUNNER_TEMP/radical-build.log" | tail -80
-
-      # The raw log lives on blob storage the sandbox cannot reach; copy the compiler's own lines
-      # into annotations (readable through the API) and the step summary.
-      - name: Surface engine build errors
-        if: failure() && hashFiles(format('{0}/radical-build.log', runner.temp)) != ''
-        run: |
-          LOG="$RUNNER_TEMP/radical-build.log"
-          {
-            echo '### Radical engine build failed'
-            echo '```'
-            grep -E 'error:|fatal error:|FAILED:|CMake Error' -A3 "$LOG" | head -300 || tail -300 "$LOG"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          grep -E 'error:|fatal error:|CMake Error' "$LOG" | head -40 | sed 's/^/::error::/' || true
-          grep -E 'FAILED:' "$LOG" | head -20 | sed 's/^/::error::/' || true
+          } 2>&1 | tee "$LOG" | tail -80
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            {
+              echo '### Radical engine build failed'
+              echo '```'
+              grep -E 'error:|fatal error:|FAILED:|CMake Error' -A3 "$LOG" | head -300 || tail -300 "$LOG"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E 'error:|fatal error:|CMake Error' "$LOG" | head -40 | sed 's/^/::error::/'
+            grep -E 'FAILED:' "$LOG" | head -20 | sed 's/^/::error::/'
+          fi
+          exit "$rc"
 
       - uses: actions/upload-artifact@v4
         with:
