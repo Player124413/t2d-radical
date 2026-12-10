@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.T2D" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/t2d_red</item>
+        <item name="colorPrimaryVariant">@color/t2d_red_dark</item>
+        <item name="colorSecondary">@color/t2d_red</item>
+        <item name="colorSecondaryVariant">@color/t2d_red_dark</item>
+        <item name="colorOnPrimary">@android:color/white</item>
+        <item name="android:colorBackground">@color/t2d_bg</item>
+        <item name="android:windowBackground">@color/t2d_bg</item>
+        <item name="android:textColorPrimary">@color/t2d_text</item>
+        <item name="android:textColorSecondary">@color/t2d_text_dim</item>
+        <item name="android:statusBarColor">@color/t2d_bg</item>
+        <item name="android:navigationBarColor">@color/t2d_bg</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

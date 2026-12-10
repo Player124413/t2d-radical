@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">T2D Radical</string>
+
+    <!-- Лаунчер -->
+    <string name="launcher_title">TERMINATOR 2D</string>
+    <string name="launcher_subtitle">NO FATE · ДВИЖОК RADICAL</string>
+    <string name="launcher_play">ИГРАТЬ</string>
+    <string name="launcher_controls">Сенсорное управление</string>
+    <string name="launcher_settings">Настройки</string>
+    <string name="launcher_about">Об игре</string>
+    <string name="launcher_version">Андроид-порт v%1$s</string>
+    <string name="about_title">Об игре</string>
+    <string name="about_body">T2D Radical на Android: оболочка движка Radical с лаунчером, полностью редактируемым сенсорным управлением и рендером OpenGL ES 2.0/3.0 с динамическим разрешением и стабильными 60 FPS. Игровые данные раскладываются скриптом scripts/android/stage_data.py. В этой сборке идёт встроенная тестовая сцена; движок Radical подключается через GameRenderer.</string>
+
+    <!-- Игра / пауза -->
+    <string name="pause_title">ПАУЗА</string>
+    <string name="pause_resume">Продолжить</string>
+    <string name="pause_edit_controls">Настроить сенсорное управление</string>
+    <string name="pause_settings">Настройки</string>
+    <string name="pause_quit">Выйти в лаунчер</string>
+    <string name="stats_format">%1$.0f к/с · p95 %2$.1f мс · масштаб ×%3$.2f · %4$s</string>
+
+    <!-- Редактор управления -->
+    <string name="editor_title">Сенсорное управление</string>
+    <string name="editor_save">Сохранить</string>
+    <string name="editor_cancel">Отмена</string>
+    <string name="editor_preset">Пресет</string>
+    <string name="editor_add_stick">Добавить стик</string>
+    <string name="editor_add_button">Добавить кнопку</string>
+    <string name="editor_duplicate">Дублировать</string>
+    <string name="editor_delete">Удалить</string>
+    <string name="editor_reset">Сброс</string>
+    <string name="editor_action">Действие</string>
+    <string name="editor_label">Подпись</string>
+    <string name="editor_size">Размер</string>
+    <string name="editor_opacity">Прозрачность</string>
+    <string name="editor_sensitivity">Чувствительность</string>
+    <string name="editor_deadzone">Мёртвая зона</string>
+    <string name="editor_snap">Привязка к сетке</string>
+    <string name="editor_no_selection">Выберите элемент для настройки.\nТяните элемент для перемещения, за угол — для изменения размера.</string>
+    <string name="editor_hint">Тяните для перемещения · угол — размер · тап — выбор</string>
+    <string name="editor_saved">Управление сохранено</string>
+    <string name="editor_preset_default">По умолчанию (левый стик)</string>
+    <string name="editor_preset_left">Зеркало для левши</string>
+    <string name="editor_preset_minimal">Минимум (стик + огонь + прыжок)</string>
+
+    <!-- Действия -->
+    <string name="action_none">Нет действия</string>
+    <string name="action_move">Движение (стик)</string>
+    <string name="action_jump">Прыжок</string>
+    <string name="action_fire">Огонь</string>
+    <string name="action_interact">Взаимодействие</string>
+    <string name="action_pause">Пауза</string>
+
+    <!-- Настройки -->
+    <string name="settings_title">Настройки</string>
+    <string name="pref_graphics">Графика</string>
+    <string name="pref_quality">Профиль качества</string>
+    <string name="pref_fps">Целевая частота кадров</string>
+    <string name="pref_dynamic">Динамическое разрешение</string>
+    <string name="pref_dynamic_desc">Держит 60 FPS, масштабируя разрешение рендера на тяжёлых сценах</string>
+    <string name="pref_stats">Показывать оверлей FPS</string>
+    <string name="pref_input">Управление</string>
+    <string name="pref_haptics">Виброотклик на кнопках</string>
+    <string name="pref_quality_auto">Авто (адаптивные 60 FPS)</string>
+    <string name="pref_quality_low">Низкое (для слабых)</string>
+    <string name="pref_quality_medium">Среднее</string>
+    <string name="pref_quality_high">Высокое</string>
+    <string name="pref_quality_ultra">Ультра (родное разрешение)</string>
+    <string name="pref_fps_60">60 FPS (плавно)</string>
+    <string name="pref_fps_30">30 FPS (экономия батареи)</string>
+</resources>

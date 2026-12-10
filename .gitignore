@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 web/base/
 AGENTS.local.md
+.gradle/
+local.properties

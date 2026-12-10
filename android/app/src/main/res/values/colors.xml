@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="t2d_red">#E53935</color>
+    <color name="t2d_red_dark">#B71C1C</color>
+    <color name="t2d_bg">#0C0F14</color>
+    <color name="t2d_panel">#161B22</color>
+    <color name="t2d_panel_edge">#2A313A</color>
+    <color name="t2d_text">#E6EDF3</color>
+    <color name="t2d_text_dim">#8B949E</color>
+    <color name="t2d_stick">#4DFFFFFF</color>
+    <color name="t2d_knob">#B3E53935</color>
+</resources>
