@@ -91,7 +91,7 @@ jobs:
             --buildtype=release --prefix "$RUNNER_TEMP/dxvk-prefix" \
             -Denable_d3d8=false -Denable_d3d9=false -Denable_d3d10=false \
             -Denable_d3d11=true -Denable_dxgi=true 2>&1 | tee /tmp/meson-setup.log \
-            || { echo "::error::dxvk meson setup failed"; grep -iE 'error|ERROR' /tmp/meson-setup.log | tail -25 | sed 's/^/::error:: /'; exit 1; }
+            || { echo "::error::dxvk meson setup failed"; tail -60 /tmp/meson-setup.log | sed 's/^/::error:: /'; exit 1; }
       - name: Build and install
         run: |
           set -o pipefail
