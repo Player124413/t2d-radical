@@ -95,7 +95,7 @@ jobs:
         run: |
           set -o pipefail
           ninja -C "$RUNNER_TEMP/dxvk-build" install 2>&1 | tee /tmp/ninja.log \
-            || { echo "::error::dxvk build failed"; tail -40 /tmp/ninja.log | sed 's/^/::error:: /'; exit 1; }
+            || { echo "::error::dxvk build failed"; { grep -A20 -m1 '^FAILED' /tmp/ninja.log || tail -40 /tmp/ninja.log; } | head -50 | sed 's/^/::error:: /'; exit 1; }
           echo "Installed:"
           find "$RUNNER_TEMP/dxvk-prefix" -name '*.so*' | sort
       - name: Upload dxvk prefix
