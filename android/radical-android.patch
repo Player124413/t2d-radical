@@ -1,7 +1,7 @@
 From d7a81ecaf870fd8966a18c2b0f0922e78234027c Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:32 +0000
-Subject: [PATCH 1/7] scripting: AArch64 icall thunks and AAPCS64 struct-return
+Subject: [PATCH 1/8] scripting: AArch64 icall thunks and AAPCS64 struct-return
  rules
 
 stubs_arm64.cpp is the counterpart of stubs_sysv_x64.cpp: the same mmap'd
@@ -398,7 +398,7 @@ index 0000000..2d12f3d
 From 234a78f7d8725d93a3faf89fae9224169e594ce9 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 2/7] android: NDK build of the engine as libradical.so
+Subject: [PATCH 2/8] android: NDK build of the engine as libradical.so
  (arm64-v8a, headless)
 
 CMake gains RADICAL_ANDROID (NDK android.toolchain.cmake, arm64-v8a only):
@@ -1081,7 +1081,7 @@ index 5d10e1d..cc42e01 100644
 From beb76fcb7ec3648d133dfbb9e5a62df1816b6b0a Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 3/7] render: qualify ptrdiff_t in properties.cpp
+Subject: [PATCH 3/8] render: qualify ptrdiff_t in properties.cpp
 
 Unqualified ptrdiff_t does not resolve with strict libstdc++ (GCC 12);
 std::ptrdiff_t with <cstddef> is the same type on every toolchain, and
@@ -1163,7 +1163,7 @@ index 88a5377..5af345f 100644
 From 7ba411f3062d927bbc733c84986a90ea5b2d57c7 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:31:44 +0000
-Subject: [PATCH 4/7] android: clang/bionic fixes for the NDK build
+Subject: [PATCH 4/8] android: clang/bionic fixes for the NDK build
 
 clang rejects [[noreturn]] on the fast_exit function-pointer member of
 host::Platform (the attribute stays on each implementation), and bionic
@@ -1228,7 +1228,7 @@ index fc110f3..c526311 100644
 From 9da367bddfcbc3a3cfc725ae6a2a0c8e1e6ae738 Mon Sep 17 00:00:00 2001
 From: Arena Agent <agent@arena.local>
 Date: Fri, 11 Dec 2026 06:11:18 +0000
-Subject: [PATCH 5/7] android: DXVK-native GPU device on the app's surface,
+Subject: [PATCH 5/8] android: DXVK-native GPU device on the app's surface,
  frames delivered to the launcher
 
 - render.cmake: the RADICAL_ANDROID branch accepts RADICAL_DXVK_NATIVE_DIR and
@@ -1550,7 +1550,7 @@ index cc42e01..e6b6c3c 100644
 From 15c41874a4c6be98b8032fe3e888dfdd80a989b7 Mon Sep 17 00:00:00 2001
 From: Arena Agent <agent@arena.local>
 Date: Fri, 11 Dec 2026 06:19:17 +0000
-Subject: [PATCH 6/7] =?UTF-8?q?render(android):=20glob=20the=20dxvk=20libs?=
+Subject: [PATCH 6/8] =?UTF-8?q?render(android):=20glob=20the=20dxvk=20libs?=
  =?UTF-8?q?=20=E2=80=94=20CI=20artifacts=20keep=20only=20versioned=20.so?=
  =?UTF-8?q?=20files?=
 MIME-Version: 1.0
@@ -1602,7 +1602,7 @@ index e6b6c3c..77e6c2f 100644
 From af1080c040074ccf3396867d4be774eab81c2ed2 Mon Sep 17 00:00:00 2001
 From: Arena Agent <agent@arena.local>
 Date: Fri, 11 Dec 2026 06:30:24 +0000
-Subject: [PATCH 7/7] android: native_window_jni.h for
+Subject: [PATCH 7/8] android: native_window_jni.h for
  ANativeWindow_fromSurface (NDK splits it out)
 
 ---
@@ -1621,6 +1621,35 @@ index 53ff8f3..399c1f0 100644
  #include <unwind.h>
  #include <limits.h>
  #include <link.h>
+-- 
+2.39.5
+
+
+From 7e53601573e24bd086dbefbb3e4b20dd71e5685f Mon Sep 17 00:00:00 2001
+From: Arena Agent <agent@arena.local>
+Date: Fri, 11 Dec 2026 06:40:16 +0000
+Subject: [PATCH 8/8] android: link libandroid (ANativeWindow_*)
+
+---
+ CMakeLists.txt | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9adebc0..c3fc1d1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -135,6 +135,11 @@ if(WIN32)
+   target_link_libraries(radical_runtime PUBLIC psapi)  # GetProcessMemoryInfo (player/stats)
+ elseif(RADICAL_LINUX_X64 OR RADICAL_ANDROID)
+   target_link_libraries(radical_runtime PUBLIC ${CMAKE_DL_LIBS})
++  if(RADICAL_ANDROID)
++    # ANativeWindow_* : the hidden SurfaceView window (device_d3d11's frame swap chain) and the
++    # JNI surface hand-off in hosts/android/android.cpp live in libandroid.so.
++    target_link_libraries(radical_runtime PUBLIC android)
++  endif()
+ endif()
+ target_compile_options(radical_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
+ 
 -- 
 2.39.5
 
