@@ -158,9 +158,9 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
      * (device_d3d11 presents DXVK's tiny swap chain here; nothing is drawn into it). The visible
      * picture flows the other way: engine frames → [onEngineFrame] → [engineRenderer] → gameView.
      */
-    /** PackageManager.FEATURE_VULKAN_HARDWARE (API 24): the system has a Vulkan driver. */
+    /** FEATURE_VULKAN_HARDWARE_VERSION: the device reports a Vulkan driver version. */
     private fun hasVulkan(): Boolean =
-        packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE)
+        packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION)
 
     private fun installHiddenEngineSurface() {
         val hidden = SurfaceView(this)
