@@ -170,25 +170,35 @@ The Radical engine itself builds for Android in CI (workflow job **`radical`**):
 1. checkout of `Player124413/radical` at the pinned revision in `.github/workflows/android.yml`;
 2. `git am android/radical-android.patch` — the engine-side Android work: the `RADICAL_ANDROID`
    CMake platform (NDK, arm64-v8a only, PIC), `hosts/android/` (JNI over the shared host flow),
-   AArch64 icall thunks (`stubs_arm64.cpp`) with the AAPCS64 struct-return rules, and
-   `Platform::allow_return` so the in-process host returns instead of `_exit`ing the app. The
-   patch is generated with `git format-patch` from that work and applies with `git am --3way`;
-3. NDK r26b (`sdkmanager "ndk;26.1.10909125"`), `android.toolchain.cmake`, `arm64-v8a`,
-   `ANDROID_PLATFORM=android-24` → `libradical.so`, uploaded as artifact `libradical-arm64`;
-4. both APK jobs (`build`, `embed`) download it into `src/main/jniLibs/arm64-v8a/` before Gradle,
-   so every debug APK ships the engine.
+   AArch64 icall thunks (`stubs_arm64.cpp`) with the AAPCS64 struct-return rules,
+   `Platform::allow_return` so the in-process host returns instead of `_exit`ing the app, and the
+   **GPU device**: with `-DRADICAL_DXVK_NATIVE_DIR` the runtime builds `device_d3d11` against
+   DXVK-native (D3D11 → Vulkan), makes the tiny frame-boundary swap chain on the app's hidden
+   SurfaceView window (`vkCreateAndroidSurfaceKHR`, no SDL2 on Android), and after every present
+   reads the back buffer and upcalls `onEngineFrame([BII)V` on the engine thread. The patch is
+   generated with `git format-patch` from that work and applies with `git am --3way`;
+3. the **`dxvk` job** cross-compiles DXVK v2.6.1 for android-arm64 with the NDK (meson +
+   `scripts/android/dxvk-android.patch`, an Android WSI driver that advertises
+   `VK_KHR_surface`/`VK_KHR_android_surface`) and uploads the prefix as `dxvk-android-arm64`;
+   the `radical` job needs it and configures with `-DRADICAL_DXVK_NATIVE_DIR` (NDK r26b,
+   `android.toolchain.cmake`, `arm64-v8a`, `android-24`) → artifact `libradical-arm64`;
+4. both APK jobs (`build`, `embed`) download the engine **and the DXVK libs** into
+   `src/main/jniLibs/arm64-v8a/` before Gradle (SONAME links recreated — artifacts flatten
+   symlinks), so every debug APK ships the engine and its D3D11-over-Vulkan runtime.
 
 On the Kotlin side, `io.xob0t.t2d.game.NativeEngine` loads the library (optional — an APK without
-it still works), exposes `version`/`setup`/`run`, and the launcher shows
-`· движок radical-android <digest>` on the status line (logcat: `T2D-Launcher`, `T2D-Native`).
-`run(gameDir, frames)` is the desktop host flow on the calling thread (background only) and
-returns its exit code; work output lands in `<filesDir>/radical-work/`.
+it still works), exposes `version`/`setup`/`run`/`setSurface`/`setFrameListener`, and the launcher
+shows `· движок radical-android <digest>` on the status line (logcat: `T2D-Launcher`,
+`T2D-Native`, `T2D-Render`, `T2D-Engine`). `run(gameDir, frames)` is the desktop host flow on the
+calling thread (background only); work output lands in `<filesDir>/radical-work/`.
 
-**Phase 1 is headless**: the engine runs with the null GPU device, null audio and headless input —
-the whole runtime compiles, links and boots on arm64, and `GameAssembly.so` will `dlopen` once an
-AArch64 game build exists. It draws nothing yet; the demo renderer in `GameActivity` is untouched.
-The engine-side notes (`docs/android-engine.md` — JNI table, build command, phase-1 scope) travel
-inside `android/radical-android.patch` and land in the Radical checkout when the patch is applied.
+**The present pipeline** (`GameActivity`): a hidden 16×16 SurfaceView supplies the window for the
+engine's frame-boundary swap chain (`nativeSetSurface` → `radical_android_window`), the engine
+runs on a daemon thread when `GameImport.gameRoot` has files, and each present arrives as
+`onEngineFrame(bytes, w, h)` → `EngineFrameRenderer` (a `GameRenderer`) uploads the newest frame
+and blits it fullscreen through the existing EGL/GLES `GameView` stack — the demo scene is the
+fallback whenever there is no game. The engine-side notes (`docs/android-engine.md`) travel inside
+`android/radical-android.patch`.
 
 **Updating the pin:** rebase the engine work in a Radical checkout, regenerate
 `android/radical-android.patch` (`git format-patch <base>..android/ndk-host --stdout`), and bump
@@ -196,14 +206,14 @@ inside `android/radical-android.patch` and land in the Radical checkout when the
 
 ## What's left
 
-1. **GPU + present.** The engine target now *builds and runs* on Android (headless, above); what
-   it lacks is a device (Vulkan or GLES) and a present path into the launcher's `Surface`. The
-   integration contract stays `render.GameRenderer`: the Radical Android target implements
-   `init`/`resize`/`draw`/`dispose` on this thread, GLES 2/3 through `GlCaps`, and the
-   launcher/input/pacing/staging around it stay as they are. T2D's own recovered passes
-   (`recovered/passes/`) then feed the same quad-batch path.
+1. **Touch input into the engine.** The picture flows engine → screen (above); the reverse path
+   does not yet: `TouchControlsView` state has no way into `input_headless`, so the game sees no
+   touches. The contract to keep is the same one the present path used — a small JNI hook in
+   `hosts/android/` fed from Kotlin per frame, resolved through the runtime's input layer.
+   The run loop also has no stop hook yet (`ENGINE_FRAMES` is a ~36 h budget instead).
    **AArch64 game code** is the other half: `dn2cpp`/the recovered pipeline target Windows x64 and
-   Vita armv7 today, so `GameAssembly.so` for Android is its own task.
+   Vita armv7 today, so `GameAssembly.so` for Android is its own task — until one exists the
+   engine boots, finds no game code and the screen stays on the demo/black path.
 2. **Texture-pack rendering.** `stage_data.py` puts the pack in assets; the renderer that decodes
    Radical's format-8 pages and draws them belongs with the engine target.
 3. **Audio.** Not in the shell yet; the engine's audio brings it.
