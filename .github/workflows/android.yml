@@ -107,6 +107,7 @@ jobs:
 
   radical:
     runs-on: ubuntu-latest
+    needs: [dxvk]
     steps:
       - name: Checkout t2d-radical
         uses: actions/checkout@v4
@@ -137,6 +138,12 @@ jobs:
           test -f "$NDK_ROOT/build/cmake/android.toolchain.cmake"
           echo "ANDROID_NDK_ROOT=$NDK_ROOT" >> "$GITHUB_ENV"
 
+      - name: Fetch DXVK-native prefix
+        uses: actions/download-artifact@v4
+        with:
+          name: dxvk-android-arm64
+          path: ${{ runner.temp }}/dxvk-prefix
+
       # On failure the compiler's own lines go into ::error:: annotations (readable through the API
       # from outside the runner; the raw log lives on blob storage) and into the step summary.
       - name: Build libradical.so
@@ -147,6 +154,7 @@ jobs:
             cmake -G Ninja -B radical/build-android -S radical \
               -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
               -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+              -DRADICAL_DXVK_NATIVE_DIR="$RUNNER_TEMP/dxvk-prefix" \
               -DCMAKE_BUILD_TYPE=RelWithDebInfo &&
             cmake --build radical/build-android --target radical
           } 2>&1 | tee "$LOG" | tail -80
@@ -171,7 +179,7 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
-    needs: [test, radical]
+    needs: [test, radical, dxvk]
     # A dispatch that supplies a game zip builds the embedded APK instead (job `embed`).
     if: github.event_name != 'workflow_dispatch' || inputs.game_zip_url == null || inputs.game_zip_url == ''
     steps:
@@ -183,6 +191,24 @@ jobs:
         with:
           name: libradical-arm64
           path: android/app/src/main/jniLibs/arm64-v8a
+
+      - name: Fetch DXVK libs
+        uses: actions/download-artifact@v4
+        with:
+          name: dxvk-android-arm64
+          path: ${{ runner.temp }}/dxvk-prefix
+
+      - name: Stage DXVK libs into jniLibs
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp -a "$RUNNER_TEMP/dxvk-prefix/lib/"*.so* android/app/src/main/jniLibs/arm64-v8a/
+          # Artifacts flatten symlinks: recreate the SONAME names bionic resolves DT_NEEDED against.
+          cd android/app/src/main/jniLibs/arm64-v8a
+          for f in *.so*; do
+            soname=$(readelf -d "$f" 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p' | head -1)
+            if [ -n "$soname" ] && [ "$soname" != "$f" ]; then ln -sf "$f" "$soname"; fi
+          done
+          ls -la
 
       - uses: actions/setup-java@v4
         with:
@@ -244,7 +270,7 @@ jobs:
   embed:
     if: github.event_name == 'workflow_dispatch' && inputs.game_zip_url != null && inputs.game_zip_url != ''
     runs-on: ubuntu-latest
-    needs: [test, radical]
+    needs: [test, radical, dxvk]
     steps:
       - name: Checkout t2d-radical
         uses: actions/checkout@v4
@@ -254,6 +280,24 @@ jobs:
         with:
           name: libradical-arm64
           path: android/app/src/main/jniLibs/arm64-v8a
+
+      - name: Fetch DXVK libs
+        uses: actions/download-artifact@v4
+        with:
+          name: dxvk-android-arm64
+          path: ${{ runner.temp }}/dxvk-prefix
+
+      - name: Stage DXVK libs into jniLibs
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp -a "$RUNNER_TEMP/dxvk-prefix/lib/"*.so* android/app/src/main/jniLibs/arm64-v8a/
+          # Artifacts flatten symlinks: recreate the SONAME names bionic resolves DT_NEEDED against.
+          cd android/app/src/main/jniLibs/arm64-v8a
+          for f in *.so*; do
+            soname=$(readelf -d "$f" 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p' | head -1)
+            if [ -n "$soname" ] && [ "$soname" != "$f" ]; then ln -sf "$f" "$soname"; fi
+          done
+          ls -la
 
       - name: Download the game zip
         env:

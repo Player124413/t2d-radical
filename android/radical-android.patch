@@ -1,7 +1,7 @@
-From 1005e8ef57a6b293de80ffc455946c43da7e7d49 Mon Sep 17 00:00:00 2001
+From d7a81ecaf870fd8966a18c2b0f0922e78234027c Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:32 +0000
-Subject: [PATCH 1/4] scripting: AArch64 icall thunks and AAPCS64 struct-return
+Subject: [PATCH 1/5] scripting: AArch64 icall thunks and AAPCS64 struct-return
  rules
 
 stubs_arm64.cpp is the counterpart of stubs_sysv_x64.cpp: the same mmap'd
@@ -395,10 +395,10 @@ index 0000000..2d12f3d
 2.39.5
 
 
-From e4307d9cc7c72c18137d9a08d45f79adbccdfb2c Mon Sep 17 00:00:00 2001
+From 234a78f7d8725d93a3faf89fae9224169e594ce9 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 2/4] android: NDK build of the engine as libradical.so
+Subject: [PATCH 2/5] android: NDK build of the engine as libradical.so
  (arm64-v8a, headless)
 
 CMake gains RADICAL_ANDROID (NDK android.toolchain.cmake, arm64-v8a only):
@@ -1078,10 +1078,10 @@ index 5d10e1d..cc42e01 100644
 2.39.5
 
 
-From a25882bf394195b6004092b483775f06181a778b Mon Sep 17 00:00:00 2001
+From beb76fcb7ec3648d133dfbb9e5a62df1816b6b0a Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 3/4] render: qualify ptrdiff_t in properties.cpp
+Subject: [PATCH 3/5] render: qualify ptrdiff_t in properties.cpp
 
 Unqualified ptrdiff_t does not resolve with strict libstdc++ (GCC 12);
 std::ptrdiff_t with <cstddef> is the same type on every toolchain, and
@@ -1160,10 +1160,10 @@ index 88a5377..5af345f 100644
 2.39.5
 
 
-From c42217fab8f56d02763b35b8c5cb32bea7d089b1 Mon Sep 17 00:00:00 2001
+From 7ba411f3062d927bbc733c84986a90ea5b2d57c7 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:31:44 +0000
-Subject: [PATCH 4/4] android: clang/bionic fixes for the NDK build
+Subject: [PATCH 4/5] android: clang/bionic fixes for the NDK build
 
 clang rejects [[noreturn]] on the fast_exit function-pointer member of
 host::Platform (the attribute stays on each implementation), and bionic
@@ -1221,6 +1221,328 @@ index fc110f3..c526311 100644
  
      // In-process hosts (Android's libradical.so) let run() return the exit code instead of ending the
      // whole process; the desktop hosts keep fast_exit so their exit path never runs static destructors.
+-- 
+2.39.5
+
+
+From 9da367bddfcbc3a3cfc725ae6a2a0c8e1e6ae738 Mon Sep 17 00:00:00 2001
+From: Arena Agent <agent@arena.local>
+Date: Fri, 11 Dec 2026 06:11:18 +0000
+Subject: [PATCH 5/5] android: DXVK-native GPU device on the app's surface,
+ frames delivered to the launcher
+
+- render.cmake: the RADICAL_ANDROID branch accepts RADICAL_DXVK_NATIVE_DIR and
+  builds device_d3d11 (RADICAL_DXVK_NATIVE + VK_USE_PLATFORM_ANDROID_KHR, linked
+  against vulkan); without a prefix it stays on the null device as before.
+- device_d3d11: on Android the WSI driver defaults to the patched dxvk's
+  'Android' (no SDL2 exists here), the tiny frame-boundary swap chain is made on
+  the app's ANativeWindow via vkCreateAndroidSurfaceKHR (SdlSurfaceFactory
+  carries the window and the surface function), and each successful present
+  reads the back buffer and hands RGBA pixels to radical_android_present_frame.
+- hosts/android: nativeSetSurface keeps the hidden SurfaceView's window,
+  nativeSetFrameListener caches the app object and its onEngineFrame([BII)V,
+  and the present callback upcalls it on the engine thread.
+---
+ hosts/android/android.cpp          | 63 ++++++++++++++++++++
+ runtime/gfx/d3d11/device_d3d11.cpp | 93 +++++++++++++++++++++++++++++-
+ runtime/render/render.cmake        | 52 +++++++++++++++--
+ 3 files changed, 202 insertions(+), 6 deletions(-)
+
+diff --git a/hosts/android/android.cpp b/hosts/android/android.cpp
+index 14be104..53ff8f3 100644
+--- a/hosts/android/android.cpp
++++ b/hosts/android/android.cpp
+@@ -9,6 +9,7 @@
+ #include <dlfcn.h>
+ #include <dirent.h>
+ #include <jni.h>
++#include <android/native_window.h>
+ #include <unwind.h>
+ #include <limits.h>
+ #include <link.h>
+@@ -412,3 +413,65 @@ extern "C" JNIEXPORT jint JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeRun(
+     RLOG("host", "android run finished with %d", rc);
+     return jint(rc);
+ }
++
++// --- GPU surface and frame delivery (device_d3d11 on Android) ------------------------------------
++//
++// The launcher hands us the hidden SurfaceView's window (nativeSetSurface) before the run starts;
++// the D3D11 device builds its tiny frame-boundary swap chain on it. Each present reads the finished
++// back buffer and hands the pixels to the launcher's GL view (nativeSetFrameListener).
++
++namespace {
++ANativeWindow* g_window = nullptr;
++jobject g_frame_listener = nullptr;
++jmethodID g_on_frame = nullptr;
++JavaVM* g_java_vm = nullptr;
++}  // namespace
++
++extern "C" void* radical_android_window() { return g_window; }
++
++extern "C" void radical_android_present_frame(const uint8_t* rgba, int width, int height) {
++    if (!g_java_vm || !g_frame_listener || !g_on_frame || !rgba || width <= 0 || height <= 0) return;
++    JNIEnv* env = nullptr;
++    if (g_java_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env) return;
++    const jsize n = jsize(width) * jsize(height) * 4;
++    jbyteArray arr = env->NewByteArray(n);
++    if (!arr) return;
++    env->SetByteArrayRegion(arr, 0, n, reinterpret_cast<const jbyte*>(rgba));
++    env->CallVoidMethod(g_frame_listener, g_on_frame, arr, jint(width), jint(height));
++    if (env->ExceptionCheck()) env->ExceptionClear();
++    env->DeleteLocalRef(arr);
++}
++
++extern "C" JNIEXPORT void JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeSetSurface(JNIEnv* env, jobject,
++                                                                                      jobject surface) {
++    if (g_window) {
++        ANativeWindow_release(g_window);
++        g_window = nullptr;
++    }
++    if (surface) {
++        g_window = ANativeWindow_fromSurface(env, surface);
++        if (g_window) RLOG("host", "android surface %p (%dx%d)", g_window, ANativeWindow_getWidth(g_window),
++                           ANativeWindow_getHeight(g_window));
++    }
++}
++
++extern "C" JNIEXPORT void JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeSetFrameListener(JNIEnv* env, jobject,
++                                                                                            jobject listener) {
++    if (g_frame_listener) {
++        env->DeleteGlobalRef(g_frame_listener);
++        g_frame_listener = nullptr;
++        g_on_frame = nullptr;
++    }
++    if (!listener) return;
++    env->GetJavaVM(&g_java_vm);
++    g_frame_listener = env->NewGlobalRef(listener);
++    jclass cls = env->GetObjectClass(listener);
++    g_on_frame = env->GetMethodID(cls, "onEngineFrame", "([BII)V");
++    if (!g_on_frame) {
++        env->ExceptionClear();
++        RERROR("host", "frame listener has no onEngineFrame([BII)V");
++        env->DeleteGlobalRef(g_frame_listener);
++        g_frame_listener = nullptr;
++    }
++    env->DeleteLocalRef(cls);
++}
+diff --git a/runtime/gfx/d3d11/device_d3d11.cpp b/runtime/gfx/d3d11/device_d3d11.cpp
+index 944499f..809c4ae 100644
+--- a/runtime/gfx/d3d11/device_d3d11.cpp
++++ b/runtime/gfx/d3d11/device_d3d11.cpp
+@@ -33,6 +33,30 @@
+ #include "core/log.h"
+ #include "core/unity_math.h"
+ 
++#ifdef RADICAL_ANDROID
++#include <android/native_window.h>
++#include <vulkan/vulkan.h>
++
++// hosts/android/android.cpp: the app's hidden SurfaceView (ANativeWindow, null until the app
++// provides one) and the per-frame delivery into the launcher's GL view.
++extern "C" void* radical_android_window();
++extern "C" void radical_android_present_frame(const uint8_t* rgba, int width, int height);
++
++namespace {
++// The presenter's surface on the app's ANativeWindow (vkCreateAndroidSurfaceKHR). SdlSurfaceFactory
++// carries it: the factory only needs a window handle and a way to make a VkSurfaceKHR from it.
++int android_create_surface(void* window, void* instance, void** surface) {
++    VkAndroidSurfaceCreateInfoKHR ci{};
++    ci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
++    ci.window = static_cast<ANativeWindow*>(window);
++    VkSurfaceKHR surf = VK_NULL_HANDLE;
++    const VkResult r = vkCreateAndroidSurfaceKHR(reinterpret_cast<VkInstance>(instance), &ci, nullptr, &surf);
++    *surface = reinterpret_cast<void*>(surf);
++    return r == VK_SUCCESS ? 0 : -3;  // 0 / VK_ERROR_INITIALIZATION_FAILED, as the SDL factory returns
++}
++}  // namespace
++#endif
++
+ namespace {
+ inline void sleep_ms(unsigned ms) {
+ #ifdef _WIN32
+@@ -419,6 +443,10 @@ public:
+         height = bb_height_;
+     }
+     void present(int vsync) override;
++#ifdef RADICAL_ANDROID
++    // Reads the finished back buffer and hands it to the app (radical_android_present_frame).
++    void deliver_android_frame();
++#endif
+ #ifndef _WIN32
+     double take_present_wait_seconds() override {
+         double w = present_wait_;
+@@ -714,9 +742,18 @@ bool D3D11Device::init(int width, int height, const char* title) {
+     // no build-time SDL2 dependency and fails cleanly instead of crashing if no display server is available.
+     const char* wsi = std::getenv("DXVK_WSI_DRIVER");
+     if (!wsi || !*wsi) {
++#ifdef RADICAL_ANDROID
++        // The patched dxvk's Android WSI: the surface comes from the app, not from SDL2.
++        ::setenv("DXVK_WSI_DRIVER", "Android", 0);
++        wsi = "Android";
++#else
+         ::setenv("DXVK_WSI_DRIVER", "SDL2", 0);
+         wsi = "SDL2";
++#endif
+     }
++#ifndef RADICAL_ANDROID
++    // SDL2 video init before D3D11CreateDevice queries instance extensions. Android has no SDL2:
++    // the Activity glue is the app's own, and the WSI driver above needs none of it.
+     if (std::strcmp(wsi, "SDL2") == 0) {
+         constexpr uint32_t kSdlInitVideo = 0x00000020u;
+         if (void* sdl = ::dlopen("libSDL2-2.0.so.0", RTLD_LAZY | RTLD_GLOBAL)) {
+@@ -738,6 +775,9 @@ bool D3D11Device::init(int width, int height, const char* title) {
+             return false;
+         }
+     }
++#else
++    (void)wsi;  // only the env default matters on Android
++#endif
+     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+     D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_11_0;
+     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+@@ -806,6 +846,41 @@ bool D3D11Device::init(int width, int height, const char* title) {
+ 
+ #ifndef _WIN32
+ void D3D11Device::create_frame_swap_chain() {
++#ifdef RADICAL_ANDROID
++    // The app's hidden SurfaceView provides the tiny surface DXVK presents to (the frame boundary
++    // a game needs); nothing is drawn into it. SDL2 does not exist here — the Activity glue is the
++    // app's own, and the surface factory below goes straight to vkCreateAndroidSurfaceKHR.
++    void* window = radical_android_window();
++    if (!window) {
++        RWARN("d3d11", "no Android surface yet: no frame swap chain, so DXVK never ends a frame");
++        return;
++    }
++    dxvk_interop::IDxvkSwapChainFactory* factory = nullptr;
++    HRESULT hr = dev_->QueryInterface(dxvk_interop::kIidDxvkSwapChainFactory, reinterpret_cast<void**>(&factory));
++    if (SUCCEEDED(hr) && factory) {
++        DXGI_SWAP_CHAIN_DESC1 sd = {};
++        sd.Width = 16;
++        sd.Height = 16;
++        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++        sd.SampleDesc.Count = 1;
++        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
++        sd.BufferCount = 2;
++        sd.Scaling = DXGI_SCALING_STRETCH;
++        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
++        sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
++        auto* surfaces = new dxvk_interop::SdlSurfaceFactory(window, &android_create_surface);
++        hr = factory->CreateSwapChain(surfaces, &sd, &frame_swap_);
++        surfaces->Release();  // the swap chain keeps its own reference
++    }
++    release(factory);
++    if (FAILED(hr) || !frame_swap_) {
++        RWARN("d3d11", "frame swap chain failed (0x%08x); DXVK never ends a frame", static_cast<unsigned int>(hr));
++        frame_swap_ = nullptr;
++        return;
++    }
++    RLOG("d3d11", "frame swap chain on the app's Android surface (16x16; DXVK ends a frame at each present)");
++    return;
++#else
+     // DXVK-native's SDL2 WSI is the default; with another WSI driver present() keeps flushing only.
+     const char* wsi = std::getenv("DXVK_WSI_DRIVER");
+     if (!wsi || std::strcmp(wsi, "SDL2") != 0) {
+@@ -863,6 +938,7 @@ void D3D11Device::create_frame_swap_chain() {
+     // for DXVK's frame latency, i.e. for the GPU; take_present_wait_seconds keeps that out of the frame's work.
+     RLOG("d3d11", "frame swap chain on a hidden %dx%d window (DXVK ends a frame at each present; sync interval 0, "
+                   "so IMMEDIATE, else MAILBOX, else FIFO)", kSize, kSize);
++#endif  // RADICAL_ANDROID
+ }
+ #endif
+ 
+@@ -1607,7 +1683,12 @@ void D3D11Device::present(int vsync) {
+         const auto t0 = std::chrono::steady_clock::now();
+         HRESULT hr = frame_swap_->Present(0, 0, nullptr);
+         present_wait_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+-        if (SUCCEEDED(hr)) return;
++        if (SUCCEEDED(hr)) {
++#ifdef RADICAL_ANDROID
++            deliver_android_frame();
++#endif
++            return;
++        }
+         RWARN("d3d11", "frame swap chain Present failed (0x%08x); flushing only from now on",
+               static_cast<unsigned int>(hr));
+         frame_swap_failed_ = true;
+@@ -1616,6 +1697,16 @@ void D3D11Device::present(int vsync) {
+ #endif
+ }
+ 
++#ifdef RADICAL_ANDROID
++void D3D11Device::deliver_android_frame() {
++    if (!bb_tex_ || bb_width_ <= 0 || bb_height_ <= 0) return;
++    std::vector<uint8_t> frame;
++    // t == nullptr reads the back buffer (read_pixels), RGBA8 rows tightly packed.
++    if (read_pixels(nullptr, 0, 0, bb_width_, bb_height_, frame))
++        radical_android_present_frame(frame.data(), bb_width_, bb_height_);
++}
++#endif
++
+ bool D3D11Device::create_backbuffer_views(int width, int height) {
+ #ifdef _WIN32
+     HRESULT hr = swap_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb_tex_));
+diff --git a/runtime/render/render.cmake b/runtime/render/render.cmake
+index cc42e01..e6b6c3c 100644
+--- a/runtime/render/render.cmake
++++ b/runtime/render/render.cmake
+@@ -196,9 +196,51 @@ elseif(RADICAL_LINUX_X64)
+     message(STATUS "Radical Linux GPU backend: null (pass -DRADICAL_DXVK_NATIVE_DIR=<prefix> for DXVK-native D3D11)")
+   endif()
+ elseif(RADICAL_ANDROID)
+-  # Android phase 1: the null device, so the whole engine links and runs headless in-process.
+-  # A GPU device (Vulkan / GLES) is future work; RADICAL_HAS_GPU keeps the GPU-only tests off it.
+-  target_sources(radical_runtime PRIVATE runtime/gfx/null/device_null.cpp)
+-  set(RADICAL_HAS_GPU FALSE)
+-  message(STATUS "Radical Android GPU backend: null (Vulkan/GLES device is future work)")
++  # Android: DXVK-native D3D11 on Vulkan when a prefix is given (the CI dxvk job's artifact),
++  # the null device otherwise, so headless builds stay dependency-free.
++  set(RADICAL_DXVK_NATIVE_DIR "" CACHE PATH "Prefix containing DXVK-native headers (include/native/...) and libdxvk_d3d11/libdxvk_dxgi")
++  set(_dxvk_found FALSE)
++  if(RADICAL_DXVK_NATIVE_DIR)
++    find_library(_dxvk_d3d11 NAMES dxvk_d3d11 d3d11 PATHS "${RADICAL_DXVK_NATIVE_DIR}/lib" "${RADICAL_DXVK_NATIVE_DIR}/lib64" NO_DEFAULT_PATH)
++    find_library(_dxvk_dxgi NAMES dxvk_dxgi dxgi PATHS "${RADICAL_DXVK_NATIVE_DIR}/lib" "${RADICAL_DXVK_NATIVE_DIR}/lib64" NO_DEFAULT_PATH)
++    if(_dxvk_d3d11 AND _dxvk_dxgi)
++      set(_dxvk_found TRUE)
++      set(_dxvk_inc_dirs)
++      set(_dxvk_found_d3d11_h FALSE)
++      foreach(_sub IN ITEMS
++        "include/dxvk"
++        "include/dxvk/directx"
++        "include/dxvk/windows"
++        "include/native/directx"
++        "include/native/windows"
++        "include/native"
++        "include")
++        if(EXISTS "${RADICAL_DXVK_NATIVE_DIR}/${_sub}")
++          list(APPEND _dxvk_inc_dirs "${RADICAL_DXVK_NATIVE_DIR}/${_sub}")
++          if(EXISTS "${RADICAL_DXVK_NATIVE_DIR}/${_sub}/d3d11.h")
++            set(_dxvk_found_d3d11_h TRUE)
++          endif()
++        endif()
++      endforeach()
++      if(NOT _dxvk_found_d3d11_h)
++        message(FATAL_ERROR
++          "RADICAL_DXVK_NATIVE_DIR=${RADICAL_DXVK_NATIVE_DIR} found libraries (${_dxvk_d3d11}), "
++          "but d3d11.h was not found under ${_dxvk_inc_dirs}")
++      endif()
++      target_sources(radical_runtime PRIVATE runtime/gfx/d3d11/device_d3d11.cpp)
++      target_include_directories(radical_runtime SYSTEM PRIVATE ${_dxvk_inc_dirs})
++      # RADICAL_DXVK_NATIVE: the shared D3D11 device with the tiny hidden frame swap chain;
++      # VK_USE_PLATFORM_ANDROID_KHR: vkCreateAndroidSurfaceKHR on the app's SurfaceView window.
++      target_compile_definitions(radical_runtime PRIVATE RADICAL_DXVK_NATIVE=1 VK_USE_PLATFORM_ANDROID_KHR)
++      target_link_libraries(radical_runtime PUBLIC "${_dxvk_d3d11}" "${_dxvk_dxgi}" vulkan)
++      set(RADICAL_HAS_GPU TRUE)
++      message(STATUS "Radical Android GPU backend: DXVK-native (${_dxvk_d3d11})")
++    else()
++      message(FATAL_ERROR "RADICAL_DXVK_NATIVE_DIR=${RADICAL_DXVK_NATIVE_DIR} specified, but libdxvk_d3d11/libdxvk_dxgi not found")
++    endif()
++  else()
++    target_sources(radical_runtime PRIVATE runtime/gfx/null/device_null.cpp)
++    set(RADICAL_HAS_GPU FALSE)
++    message(STATUS "Radical Android GPU backend: null (pass -DRADICAL_DXVK_NATIVE_DIR=<prefix> for DXVK-native D3D11)")
++  endif()
+ endif()
 -- 
 2.39.5
 
