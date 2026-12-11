@@ -16,6 +16,7 @@ import io.xob0t.t2d.game.GameImport
 import io.xob0t.t2d.game.NativeEngine
 import io.xob0t.t2d.gl.GlCaps
 import io.xob0t.t2d.gl.GlLog
+import io.xob0t.t2d.input.EngineInput
 import io.xob0t.t2d.input.TouchControlsView
 import io.xob0t.t2d.input.TouchLayoutStore
 import io.xob0t.t2d.render.DemoGameRenderer
@@ -103,6 +104,7 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
         val root = GameImport.gameRoot(this)
         engineMode = root != null && NativeEngine.isLoaded
         gameView.rendererFactory = if (engineMode) ({ engineRenderer }) else ({ DemoGameRenderer() })
+        EngineInput.enabled = engineMode
         if (engineMode) NativeEngine.setFrameListener(this)
         gameView.startRendering(config, touchView.input)
         if (engineMode && engineThread == null && root != null) {
@@ -122,12 +124,17 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
 
     override fun onPause() {
         touchView.resetInput()
+        // The render thread stops syncing here; release now so the engine sees no stuck key
+        // while the activity is away (it keeps running on its own thread).
+        EngineInput.releaseAll()
         gameView.pauseRendering()
         super.onPause()
     }
 
     override fun onDestroy() {
         gameView.stopRendering()
+        EngineInput.releaseAll()
+        EngineInput.enabled = false
         NativeEngine.setFrameListener(null)
         super.onDestroy()
     }

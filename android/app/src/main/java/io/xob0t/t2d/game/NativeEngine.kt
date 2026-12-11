@@ -82,9 +82,34 @@ object NativeEngine {
         }
     }
 
+    /**
+     * One edge of a Unity KeyCode into the engine's input queue (names as the input scripts spell
+     * them: "LeftArrow", "X", "Z", "P", "Return"). Applied on the engine thread at the next frame.
+     */
+    fun injectKey(name: String, down: Boolean) {
+        if (!isLoaded) return
+        try {
+            nativeInjectKey(name, down)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeInjectKey failed", t)
+        }
+    }
+
+    /** One touch contact (device pixels, origin bottom-left) into the engine's input queue. */
+    fun injectTouch(source: Int, down: Boolean, x: Float, y: Float) {
+        if (!isLoaded) return
+        try {
+            nativeInjectTouch(source, down, x, y)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeInjectTouch failed", t)
+        }
+    }
+
     private external fun nativeVersion(): String
     private external fun nativeSetup(filesDir: String): Boolean
     private external fun nativeRun(gameDir: String, frames: Int): Int
     private external fun nativeSetSurface(surface: Surface?)
     private external fun nativeSetFrameListener(listener: Any?)
+    private external fun nativeInjectKey(name: String, down: Boolean)
+    private external fun nativeInjectTouch(source: Int, down: Boolean, x: Float, y: Float)
 }
