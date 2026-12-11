@@ -46,6 +46,65 @@ jobs:
   # The Radical engine as libradical.so: the pinned engine revision with android/radical-android.patch
   # applied (the Android host, AArch64 icall thunks and NDK build live in that patch), cross-compiled
   # with the NDK for arm64-v8a. Runs in parallel with `test`; both APK jobs package the result.
+  dxvk:
+    name: dxvk-native (arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout t2d-radical
+        uses: actions/checkout@v4
+      - name: Install the Android NDK (r26b)
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/ndk.zip" \
+            https://dl.google.com/android/repository/android-ndk-r26b-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_ROOT=$RUNNER_TEMP/android-ndk-r26b" >> "$GITHUB_ENV"
+      - name: Install meson/ninja/glslang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build glslang-tools
+      - name: Fetch DXVK v2.6.1 and apply the Android WSI patch
+        run: |
+          git clone --depth 1 --branch v2.6.1 --recurse-submodules --shallow-submodules \
+            https://github.com/doitsujin/dxvk.git "$RUNNER_TEMP/dxvk"
+          git -C "$RUNNER_TEMP/dxvk" apply "$GITHUB_WORKSPACE/scripts/android/dxvk-android.patch"
+      - name: Meson cross file (android-arm64)
+        run: |
+          NDK="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cat > "$RUNNER_TEMP/android-cross.ini" <<EOF
+          [binaries]
+          c = '$NDK/aarch64-linux-android24-clang'
+          cpp = '$NDK/aarch64-linux-android24-clang++'
+          ar = '$NDK/llvm-ar'
+          strip = '$NDK/llvm-strip'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8-a'
+          endian = 'little'
+          EOF
+      - name: Configure (meson setup)
+        run: |
+          set -o pipefail
+          meson setup "$RUNNER_TEMP/dxvk-build" "$RUNNER_TEMP/dxvk" \
+            --cross-file "$RUNNER_TEMP/android-cross.ini" \
+            --buildtype=release --prefix "$RUNNER_TEMP/dxvk-prefix" \
+            -Denable_d3d8=false -Denable_d3d9=false -Denable_d3d10=false \
+            -Denable_d3d11=true -Denable_dxgi=true 2>&1 | tee /tmp/meson-setup.log \
+            || { echo "::error::dxvk meson setup failed"; grep -B30 -m1 'AssertionError' /tmp/meson-setup.log | tr '\n' '|' | sed 's/^/::error::TRACE /' ; exit 1; }
+      - name: Build and install
+        run: |
+          set -o pipefail
+          ninja -C "$RUNNER_TEMP/dxvk-build" install 2>&1 | tee /tmp/ninja.log \
+            || { echo "::error::dxvk build failed"; { grep -A20 -m1 '^FAILED' /tmp/ninja.log || tail -40 /tmp/ninja.log; } | head -50 | sed 's/^/::error:: /'; exit 1; }
+          echo "Installed:"
+          find "$RUNNER_TEMP/dxvk-prefix" -name '*.so*' | sort
+      - name: Upload dxvk prefix
+        uses: actions/upload-artifact@v4
+        with:
+          name: dxvk-android-arm64
+          path: ${{ runner.temp }}/dxvk-prefix
+          if-no-files-found: error
+
   radical:
     runs-on: ubuntu-latest
     steps:
