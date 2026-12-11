@@ -28,7 +28,8 @@ import io.xob0t.t2d.settings.RenderConfig
  */
 class RenderThread(
     private val refreshRateProvider: () -> Float,
-    private val listener: Listener
+    private val listener: Listener,
+    private val rendererFactory: () -> GameRenderer = { DemoGameRenderer() }
 ) : Thread("T2D-GL") {
 
     interface Listener {
@@ -191,7 +192,7 @@ class RenderThread(
             val pacer = FramePacer(config.targetFps, refreshRateProvider())
             egl.setSwapInterval(if (pacer.useVsync) 1 else 0)
 
-            val r = DemoGameRenderer()
+            val r = rendererFactory()
             r.init(caps)
             r.resize(w0, h0)
             renderer = r

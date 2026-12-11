@@ -26,6 +26,13 @@ class GameView @JvmOverloads constructor(
 
     var listener: Listener? = null
 
+    /**
+     * Which [GameRenderer] the render thread builds: the demo scene by default, the engine-frame
+     * presenter when GameActivity runs Radical. Read when the thread is created, so set it before
+     * the first [startRendering].
+     */
+    var rendererFactory: () -> GameRenderer = { DemoGameRenderer() }
+
     private var thread: RenderThread? = null
 
     /** Surface captured before the thread exists (the surface can be created before onResume). */
@@ -61,7 +68,8 @@ class GameView @JvmOverloads constructor(
             } else {
                 val t = RenderThread(
                     refreshRateProvider = { display?.refreshRate ?: 60f },
-                    listener = threadListener
+                    listener = threadListener,
+                    rendererFactory = rendererFactory
                 )
                 thread = t
                 t.startRendering(config, input)

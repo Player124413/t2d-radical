@@ -2,16 +2,25 @@ package io.xob0t.t2d.ui
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import io.xob0t.t2d.R
+import io.xob0t.t2d.game.GameImport
+import io.xob0t.t2d.game.NativeEngine
 import io.xob0t.t2d.gl.GlCaps
 import io.xob0t.t2d.gl.GlLog
 import io.xob0t.t2d.input.TouchControlsView
 import io.xob0t.t2d.input.TouchLayoutStore
+import io.xob0t.t2d.render.DemoGameRenderer
+import io.xob0t.t2d.render.EngineFrame
+import io.xob0t.t2d.render.EngineFrameRenderer
 import io.xob0t.t2d.render.GameView
 import io.xob0t.t2d.settings.GameSettings
 import io.xob0t.t2d.settings.RenderConfig
@@ -36,6 +45,11 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
     private var capsSummary = ""
     private var pauseOpen = false
     private var statsWanted = false
+
+    /** Engine mode: Radical renders (GameImport has files) instead of the demo scene. */
+    private val engineRenderer = EngineFrameRenderer()
+    private var engineThread: Thread? = null
+    private var engineMode = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +84,8 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
         }
         findViewById<MaterialButton>(R.id.btn_quit).setOnClickListener { finish() }
 
+        installHiddenEngineSurface()
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (pauseOpen) hidePause() else showPause()
@@ -84,7 +100,23 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
         touchView.layout = store.load() // pick up edits made in the editor
         statsWanted = config.showStats
         statsView.visibility = if (statsWanted) View.VISIBLE else View.GONE
+        val root = GameImport.gameRoot(this)
+        engineMode = root != null && NativeEngine.isLoaded
+        gameView.rendererFactory = if (engineMode) ({ engineRenderer }) else ({ DemoGameRenderer() })
+        if (engineMode) NativeEngine.setFrameListener(this)
         gameView.startRendering(config, touchView.input)
+        if (engineMode && engineThread == null && root != null) {
+            engineThread = Thread({
+                // Idempotent if the launcher already ran it (the process may have been recreated
+                // straight into this activity).
+                NativeEngine.setup(filesDir.path)
+                val rc = NativeEngine.run(root.absolutePath, ENGINE_FRAMES)
+                Log.i(TAG, "engine exited with $rc")
+            }, "t2d-engine").apply {
+                isDaemon = true
+                start()
+            }
+        }
         if (pauseOpen) pauseMenu.visibility = View.VISIBLE
     }
 
@@ -96,7 +128,46 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
 
     override fun onDestroy() {
         gameView.stopRendering()
+        NativeEngine.setFrameListener(null)
         super.onDestroy()
+    }
+
+    /**
+     * A hidden 16×16 SurfaceView whose window is the engine's frame-boundary swap chain
+     * (device_d3d11 presents DXVK's tiny swap chain here; nothing is drawn into it). The visible
+     * picture flows the other way: engine frames → [onEngineFrame] → [engineRenderer] → gameView.
+     */
+    private fun installHiddenEngineSurface() {
+        val hidden = SurfaceView(this)
+        hidden.visibility = View.INVISIBLE
+        (findViewById<View>(android.R.id.content) as ViewGroup)
+            .addView(hidden, ViewGroup.LayoutParams(16, 16))
+        hidden.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                NativeEngine.setSurface(holder.surface)
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                NativeEngine.setSurface(null)
+            }
+        })
+    }
+
+    /**
+     * Called on the engine thread by `radical_android_present_frame`; the pixels land in the GL
+     * renderer, which uploads the newest frame on the next display frame.
+     */
+    fun onEngineFrame(bytes: ByteArray, width: Int, height: Int) {
+        engineRenderer.submit(EngineFrame(bytes, width, height))
+    }
+
+    companion object {
+        private const val TAG = "T2D-Game"
+
+        /** ~36 h of 60 fps: the run loop has no stop hook yet, so it gets a very large budget. */
+        private const val ENGINE_FRAMES = 7_776_000
     }
 
     private fun showPause() {
