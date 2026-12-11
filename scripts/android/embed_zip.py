@@ -5,23 +5,25 @@
 
 What it does with the archive:
 
-- **Native libraries** (`*.so`) go to `<app>/src/main/jniLibs/<abi>/`, where the Android Gradle
-  plugin packages them into the APK. The ABI comes from the ELF header of the library itself
-  (e_machine: aarch64/arm/x86/x86_64), falling back to a known ABI directory in the zip's path.
-  A library not named `lib*.so` is renamed to one (System.loadLibrary needs the prefix), and the
-  loadable base names are written to `<app>/src/main/assets/embedded/libs.txt` for the app to
-  load at startup.
-- **Game data** — any path with a Unity `*_Data/` folder — is only copied with `--data`, into
-  `<app>/src/main/assets/game/`, and only up to `--max-data-mb` (default 768 MiB): past that the
-  APK would be absurd, and the launcher's own import (SAF zip) is the right channel for the full
-  install. Without `--data` the data is reported, never copied.
+- **Everything next to the Unity `*_Data/` folder** — `GameAssembly.so`, native plugins, the data
+  tree itself — is mirrored into `<app>/src/main/assets/game/`, preserving the zip's layout. On
+  first run the launcher lifts those files into `filesDir/game/`
+  (GameImport.ensureEmbedded), which is exactly where the Radical engine looks for
+  `GameAssembly.so`, the `*_Data` folder and the plugin directories. A zip with no `*_Data`
+  folder (a libraries-only archive) embeds its `*.so` files flat, at the root of assets/game.
+- **Native libraries are validated**: every `*.so` must be an ELF, and a `GameAssembly.so` that is
+  not arm64 is refused outright — it could never load on the target device.
+- **Size**: the data half is only copied with `--data`, and only up to `--max-data-mb`
+  (default 768 MiB): past that the APK would be absurd, and the launcher's own import (SAF zip)
+  is the right channel for the full install. Without `--data` the data is reported, never copied.
+  The libraries are always copied — they are the point of a dispatch.
 - Everything else is listed in the report so a dispatch of the wrong zip says so.
 
-Safety: entries are extracted only under the app folder (zip-slip refused), the total copied is
+Safety: entries are extracted only under the app folder (zip-slip refused), the data copy is
 capped, and a zip with nothing recognizable fails the run instead of producing an empty APK.
 
-This is the CI half of "embed the library"; the player-facing half is the launcher's import of
-the game data (docs/android.md, "Importing game files").
+This is the CI half of "embed the game"; the player-facing half is the launcher's import of the
+game data (docs/android.md, "Importing game files").
 """
 
 import argparse
@@ -38,9 +40,9 @@ DEFAULT_APP = REPO / "android" / "app"
 
 GAME_DATA_SEGMENT_SUFFIX = "_Data"          # Unity data folder marker
 ELF_MAGIC = b"\x7fELF"
-KNOWN_ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
-# ELF e_machine → ABI (little-endian u16 at offset 18).
+# ELF e_machine → ABI name (little-endian u16 at offset 18).
 ELF_MACHINE_ABI = {183: "arm64-v8a", 40: "armeabi-v7a", 3: "x86", 62: "x86_64"}
+AARCH64_MACHINE = 183
 
 DEFAULT_MAX_DATA_MB = 768
 COPY_CHUNK = 1 << 16
@@ -64,71 +66,85 @@ def _member_path(root: Path, rel: str) -> Path:
     return root / norm
 
 
-def elf_abi(header: bytes) -> str | None:
-    """ABI from an ELF header's e_machine, or None when it is not a usable ELF."""
+def elf_machine(header: bytes) -> int | None:
+    """ELF e_machine, or None when the header is not a usable ELF."""
     if len(header) < 20 or header[:4] != ELF_MAGIC:
         return None
-    machine = struct.unpack_from("<H", header, 18)[0]
-    return ELF_MACHINE_ABI.get(machine)
+    return struct.unpack_from("<H", header, 18)[0]
 
 
-def parent_abi(rel: str) -> str | None:
-    for part in Path(rel).parts:
-        if part in KNOWN_ABIS:
-            return part
+def game_root_of(names: list[str]) -> str | None:
+    """Zip-relative folder that holds the `*_Data` directory ('' when it is the zip root)."""
+    for name in names:
+        segments = Path(name).parts
+        for i, segment in enumerate(segments):
+            if segment.endswith(GAME_DATA_SEGMENT_SUFFIX):
+                return "/".join(segments[:i])
     return None
-
-
-def base_name(file_name: str) -> str:
-    """Loadable name for System.loadLibrary: 'libgame.so' → 'game', 'engine.so' → 'engine'."""
-    stem = Path(file_name).name
-    if stem.endswith(".so"):
-        stem = stem[:-3]
-    if stem.startswith("lib"):
-        stem = stem[3:]
-    return stem
 
 
 def embed(zip_path: Path, app: Path, *, with_data: bool = False,
           max_data_bytes: int = DEFAULT_MAX_DATA_MB * 1024 * 1024,
           dry_run: bool = False) -> dict:
-    """Inspects the zip and (unless dry_run) writes jniLibs/assets under app. Raises Refused."""
+    """Inspects the zip and (unless dry_run) writes assets/game under app. Raises Refused."""
     if not app.is_dir():
         raise Refused(f"app folder not found: {app}")
     if not zipfile.is_zipfile(zip_path):
         raise Refused(f"not a zip archive: {zip_path}")
 
-    libs: list[tuple[str, str]] = []        # (abi, member name)
-    data_members: list[zipfile.ZipInfo] = []
+    libs: list[tuple[str, str, str]] = []        # (abi name, zip member, path under assets/game)
+    data_members: list[tuple[zipfile.ZipInfo, str]] = []  # (member, rel path under assets/game)
     other: list[str] = []
     data_bytes = 0
     data_skipped_reason = None
 
     with zipfile.ZipFile(zip_path) as zf:
+        names = [i.filename for i in zf.infolist() if not i.is_dir()]
+        root = game_root_of(names)
+        flat_libs = root is None  # a libraries-only zip: keep the .so flat at the assets root
+        seen_flat: dict[str, str] = {}
+
         for info in zf.infolist():
             if info.is_dir():
                 continue
             name = info.filename
-            # Containment check for every member we might touch.
-            _member_path(app, name)
+            _member_path(app, name)  # containment check for every member we might touch
+
+            if root is not None:
+                prefix = root + "/" if root else ""
+                if prefix and not name.startswith(prefix):
+                    other.append(name)  # a sibling of the game folder: junk, listed only
+                    continue
+                rel = name[len(prefix):]
+            else:
+                rel = name
 
             if name.endswith(".so"):
                 header = b""
                 with zf.open(info) as fh:
                     header = fh.read(32)
-                abi = elf_abi(header) or parent_abi(name)
-                if abi is None:
-                    raise Refused(f"cannot tell the ABI of {name} (not ELF, no ABI folder)")
-                libs.append((abi, name))
+                machine = elf_machine(header)
+                if machine is None:
+                    raise Refused(f"{name} is not an ELF library")
+                abi = ELF_MACHINE_ABI.get(machine, f"e_machine={machine}")
+                if Path(rel).name == "GameAssembly.so" and machine != AARCH64_MACHINE:
+                    raise Refused(
+                        f"GameAssembly.so is {abi}; this port targets arm64-v8a devices only"
+                    )
+                if flat_libs:
+                    base = Path(rel).name
+                    if base in seen_flat and seen_flat[base] != name:
+                        raise Refused(f"two different libraries are both named {base}")
+                    seen_flat[base] = name
+                    rel = base
+                libs.append((abi, name, rel))
                 continue
 
-            segments = Path(name).parts
-            if any(s.endswith(GAME_DATA_SEGMENT_SUFFIX) for s in segments):
-                data_members.append(info)
-                data_bytes += info.file_size
+            if flat_libs:
+                other.append(name)  # nothing but libraries is expected without a data folder
                 continue
-
-            other.append(name)
+            data_members.append((info, rel))
+            data_bytes += info.file_size
 
         # --- size gate for data, before writing anything ---
         if data_members and not with_data:
@@ -145,12 +161,9 @@ def embed(zip_path: Path, app: Path, *, with_data: bool = False,
                 "data_skipped": data_skipped_reason, "other": len(other), "written": False,
             }
 
-        jni = app / "src" / "main" / "jniLibs"
-        for abi, name in sorted(set(libs)):
-            target_name = Path(name).name
-            if not target_name.startswith("lib"):
-                target_name = "lib" + target_name
-            out = _member_path(jni, f"{abi}/{target_name}")
+        game_dir = app / "src" / "main" / "assets" / "game"
+        for _abi, name, rel in sorted(libs, key=lambda t: t[2]):
+            out = _member_path(game_dir, rel)
             out.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(name) as src, out.open("wb") as dst:
                 while True:
@@ -159,22 +172,9 @@ def embed(zip_path: Path, app: Path, *, with_data: bool = False,
                         break
                     dst.write(chunk)
 
-        # Loadable names for the app (assets/embedded/libs.txt).
-        names = sorted({base_name(n) for _, n in libs})
-        libs_txt = app / "src" / "main" / "assets" / "embedded" / "libs.txt"
-        libs_txt.parent.mkdir(parents=True, exist_ok=True)
-        libs_txt.write_text("\n".join(names) + ("\n" if names else ""), encoding="utf-8")
-
         if data_members and data_skipped_reason is None:
-            game_dir = app / "src" / "main" / "assets" / "game"
-            for info in data_members:
-                segments = Path(info.filename).parts
-                # Keep everything from the *_Data folder down, dropping junk above it.
-                idx = next(
-                    i for i, s in enumerate(segments) if s.endswith(GAME_DATA_SEGMENT_SUFFIX)
-                )
-                rel = Path(*segments[idx:])
-                out = _member_path(game_dir, str(rel))
+            for info, rel in data_members:
+                out = _member_path(game_dir, rel)
                 out.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info) as src, out.open("wb") as dst:
                     while True:
@@ -211,11 +211,8 @@ def main(argv=None) -> int:
         return 1
 
     verb = "would embed" if report["written"] is False else "embedded"
-    if report["libs"]:
-        for abi, name in report["libs"]:
-            print(f"{verb} lib: {name} -> jniLibs/{abi}/")
-        print(f"  loadable names: "
-              f"{', '.join(sorted({base_name(n) for _, n in report['libs']}))}")
+    for abi, name, rel in report["libs"]:
+        print(f"{verb} lib: {name} -> assets/game/{rel} ({abi})")
     if report["data_members"]:
         print(f"game data: {report['data_members']} files, "
               f"{report['data_bytes'] // (1024 * 1024)} MiB — "

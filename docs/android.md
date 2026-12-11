@@ -39,7 +39,7 @@ change under `android/`, `scripts/android/` or the workflow itself.
 | `render.FramePacer` / `FrameStats` / `DynamicScaler` | The 60 FPS machinery (below). |
 | `gl.GlCaps` / `gl.ShaderProgram` | Context capability query, shader compile/link with full logs, precision headers. |
 | `input.*` | Touch model, codec, store, live overlay and the editor view. |
-| `game.GameImport` | Launcher-side zip import: safe extract, build-identity verify, atomic swap, status. |
+| `game.GameImport` | Zip import (`.dll`/`.so` identity, unverified-with-hash for unknown builds), atomic swap, status; `ensureEmbedded` lifts CI-embedded files from `assets/game/`. |
 | `settings.GameSettings` | `RenderConfig` snapshotting from preferences. |
 
 ## Touch controls (editable)
@@ -143,19 +143,25 @@ A manual run of the **Android** workflow with the `game_zip_url` input builds an
 zip's contents inside:
 
 1. the runner downloads the URL (curl, retries, 30 min cap);
-2. `scripts/android/embed_zip.py` embeds:
-   - **`*.so` → `src/main/jniLibs/<abi>/`** — the ABI comes from the library's own ELF header
-     (`e_machine`), falling back to a known ABI folder in the path; a library not named `lib*.so`
-     is renamed to one, and the loadable base names land in `assets/embedded/libs.txt`;
-   - **Unity `*_Data/` content → `assets/game/`** — only with `--data` (the workflow passes it)
-     and only up to `--max-data-mb` (768 MiB by default): past that the launcher's own import is
-     the right channel. Everything else in the zip is listed, never copied;
+2. `scripts/android/embed_zip.py` mirrors **everything next to the Unity `*_Data/` folder** —
+   `GameAssembly.so`, native plugins, the data tree — into `src/main/assets/game/`, keeping the
+   zip's layout (only a wrapper folder above the game root is dropped; a libraries-only zip
+   embeds its `*.so` flat at the assets root):
+   - every `*.so` must be ELF, and a `GameAssembly.so` that is not arm64 is refused — it could
+     never load on the target device;
+   - the data half is only copied with `--data` (the workflow passes it) and only up to
+     `--max-data-mb` (768 MiB by default): past that the launcher's own import is the right
+     channel. The libraries are always copied — they are the point of a dispatch;
    - zip-slip refused, nothing recognizable → the run fails instead of shipping an unchanged APK;
-3. Gradle builds, the artifact `t2d-radical-embedded-apk` comes out of the run.
+3. on first launch `GameImport.ensureEmbedded` lifts `assets/game/` into `filesDir/game/` — the
+   same folder the manual import produces, and the one the Radical engine reads (`GameAssembly.so`
+   next to `*_Data/`, plugins under their own folders) — then records the status the launcher
+   shows; a no-op when the APK carries nothing or the player already imported;
+4. Gradle builds, the artifact `t2d-radical-embedded-apk` comes out of the run.
 
-So: **library in the APK** = workflow dispatch with the link; **game files on the device** = the
-launcher's import. Both halves share the same verification idea, and `assets/embedded/libs.txt`
-is where the engine's `System.loadLibrary` list will come from.
+So: **files in the APK** = workflow dispatch with the link; **game files on the device** = the
+launcher's import (or the automatic lift of an embedded zip). Both channels publish the same
+`filesDir/game/` folder and the same status line.
 
 ## The engine (`libradical.so`)
 

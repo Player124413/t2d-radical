@@ -77,6 +77,13 @@ class LauncherActivity : AppCompatActivity() {
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
         }
+
+        // An APK built with an embedded game zip gets its files into filesDir/game on first run;
+        // a no-op when the APK carries nothing or the player already imported.
+        Thread({
+            val done = GameImport.ensureEmbedded(this)
+            if (done != null && !isFinishing) runOnUiThread { refreshStatus() }
+        }, "t2d-embedded").start()
     }
 
     override fun onResume() {
