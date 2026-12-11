@@ -1,7 +1,7 @@
 From d7a81ecaf870fd8966a18c2b0f0922e78234027c Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:32 +0000
-Subject: [PATCH 1/8] scripting: AArch64 icall thunks and AAPCS64 struct-return
+Subject: [PATCH 1/9] scripting: AArch64 icall thunks and AAPCS64 struct-return
  rules
 
 stubs_arm64.cpp is the counterpart of stubs_sysv_x64.cpp: the same mmap'd
@@ -398,7 +398,7 @@ index 0000000..2d12f3d
 From 234a78f7d8725d93a3faf89fae9224169e594ce9 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 2/8] android: NDK build of the engine as libradical.so
+Subject: [PATCH 2/9] android: NDK build of the engine as libradical.so
  (arm64-v8a, headless)
 
 CMake gains RADICAL_ANDROID (NDK android.toolchain.cmake, arm64-v8a only):
@@ -1081,7 +1081,7 @@ index 5d10e1d..cc42e01 100644
 From beb76fcb7ec3648d133dfbb9e5a62df1816b6b0a Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 3/8] render: qualify ptrdiff_t in properties.cpp
+Subject: [PATCH 3/9] render: qualify ptrdiff_t in properties.cpp
 
 Unqualified ptrdiff_t does not resolve with strict libstdc++ (GCC 12);
 std::ptrdiff_t with <cstddef> is the same type on every toolchain, and
@@ -1163,7 +1163,7 @@ index 88a5377..5af345f 100644
 From 7ba411f3062d927bbc733c84986a90ea5b2d57c7 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:31:44 +0000
-Subject: [PATCH 4/8] android: clang/bionic fixes for the NDK build
+Subject: [PATCH 4/9] android: clang/bionic fixes for the NDK build
 
 clang rejects [[noreturn]] on the fast_exit function-pointer member of
 host::Platform (the attribute stays on each implementation), and bionic
@@ -1228,7 +1228,7 @@ index fc110f3..c526311 100644
 From 9da367bddfcbc3a3cfc725ae6a2a0c8e1e6ae738 Mon Sep 17 00:00:00 2001
 From: Arena Agent <agent@arena.local>
 Date: Fri, 11 Dec 2026 06:11:18 +0000
-Subject: [PATCH 5/8] android: DXVK-native GPU device on the app's surface,
+Subject: [PATCH 5/9] android: DXVK-native GPU device on the app's surface,
  frames delivered to the launcher
 
 - render.cmake: the RADICAL_ANDROID branch accepts RADICAL_DXVK_NATIVE_DIR and
@@ -1550,7 +1550,7 @@ index cc42e01..e6b6c3c 100644
 From 15c41874a4c6be98b8032fe3e888dfdd80a989b7 Mon Sep 17 00:00:00 2001
 From: Arena Agent <agent@arena.local>
 Date: Fri, 11 Dec 2026 06:19:17 +0000
-Subject: [PATCH 6/8] =?UTF-8?q?render(android):=20glob=20the=20dxvk=20libs?=
+Subject: [PATCH 6/9] =?UTF-8?q?render(android):=20glob=20the=20dxvk=20libs?=
  =?UTF-8?q?=20=E2=80=94=20CI=20artifacts=20keep=20only=20versioned=20.so?=
  =?UTF-8?q?=20files?=
 MIME-Version: 1.0
@@ -1602,7 +1602,7 @@ index e6b6c3c..77e6c2f 100644
 From af1080c040074ccf3396867d4be774eab81c2ed2 Mon Sep 17 00:00:00 2001
 From: Arena Agent <agent@arena.local>
 Date: Fri, 11 Dec 2026 06:30:24 +0000
-Subject: [PATCH 7/8] android: native_window_jni.h for
+Subject: [PATCH 7/9] android: native_window_jni.h for
  ANativeWindow_fromSurface (NDK splits it out)
 
 ---
@@ -1628,7 +1628,7 @@ index 53ff8f3..399c1f0 100644
 From 7e53601573e24bd086dbefbb3e4b20dd71e5685f Mon Sep 17 00:00:00 2001
 From: Arena Agent <agent@arena.local>
 Date: Fri, 11 Dec 2026 06:40:16 +0000
-Subject: [PATCH 8/8] android: link libandroid (ANativeWindow_*)
+Subject: [PATCH 8/9] android: link libandroid (ANativeWindow_*)
 
 ---
  CMakeLists.txt | 5 +++++
@@ -1649,6 +1649,215 @@ index 9adebc0..c3fc1d1 100644
 +  endif()
  endif()
  target_compile_options(radical_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
+ 
+-- 
+2.39.5
+
+
+From eda2c4e084c72dc0325bed3918077a6220226434 Mon Sep 17 00:00:00 2001
+From: Arena Agent <agent@arena.local>
+Date: Fri, 11 Dec 2026 07:28:02 +0000
+Subject: [PATCH 9/9] input: cross-thread injection queue for app-fed controls
+
+inject_key/inject_touch post events under a mutex; begin_frame drains them on
+the run thread as device events just before the latch, so another thread (an
+app's UI feeding touch controls) never writes the live state and a frame still
+sees whole states with intact GetKeyDown/GetKeyUp edges. The queue holds 512
+events and drops the oldest past that.
+
+hosts/android gains nativeInjectKey (Unity KeyCode names, resolved through
+keycode_from_enum_name) and nativeInjectTouch JNI entry points for the T2D
+launcher's controls. tests/input: injection case (5 assertions).
+---
+ hosts/android/android.cpp  | 26 ++++++++++++++++++++++
+ runtime/input/input.cpp    | 44 ++++++++++++++++++++++++++++++++++++++
+ runtime/input/input.h      |  8 +++++++
+ tests/input/input_test.cpp | 30 ++++++++++++++++++++++++++
+ 4 files changed, 108 insertions(+)
+
+diff --git a/hosts/android/android.cpp b/hosts/android/android.cpp
+index 399c1f0..0c31923 100644
+--- a/hosts/android/android.cpp
++++ b/hosts/android/android.cpp
+@@ -31,6 +31,7 @@
+ #include <vector>
+ 
+ #include "common/host_common.h"
++#include "input/input.h"
+ #include "core/log.h"
+ #include "player/timing.h"
+ #include "scripting/icalls.h"
+@@ -476,3 +477,28 @@ extern "C" JNIEXPORT void JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeSetF
+     }
+     env->DeleteLocalRef(cls);
+ }
++
++// --- input injection (TouchControlsView → the game) --------------------------------------------
++//
++// Kotlin posts the control state's edges; input::inject_* queues them and begin_frame applies
++// them on the run thread, so Unity's GetKey/GetKeyDown see whole frames as on any other device.
++// Key names are Unity's KeyCode enum spellings ("LeftArrow", "X", "Return" — the bindings
++// scripts/input/*.txt drive in T2D).
++
++extern "C" JNIEXPORT void JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeInjectKey(JNIEnv* env, jobject,
++                                                                                     jstring name,
++                                                                                     jboolean down) {
++    const char* n = env->GetStringUTFChars(name, nullptr);
++    if (!n) return;
++    const int code = radical::input::keycode_from_enum_name(n);
++    env->ReleaseStringUTFChars(name, n);
++    if (code != radical::input::key::None) radical::input::inject_key(code, down == JNI_TRUE);
++}
++
++extern "C" JNIEXPORT void JNICALL Java_io_xob0t_t2d_game_NativeEngine_nativeInjectTouch(JNIEnv*, jobject,
++                                                                                       jint source,
++                                                                                       jboolean down,
++                                                                                       jfloat x,
++                                                                                       jfloat y) {
++    radical::input::inject_touch(int(source), down == JNI_TRUE, float(x), float(y));
++}
+diff --git a/runtime/input/input.cpp b/runtime/input/input.cpp
+index 81b8a9c..7c3f651 100644
+--- a/runtime/input/input.cpp
++++ b/runtime/input/input.cpp
+@@ -7,6 +7,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <deque>
++#include <mutex>
+ #include <unordered_map>
+ 
+ #include "assets/assets.h"
+@@ -426,6 +427,48 @@ void release_all() {
+     }
+ }
+ 
++// --- cross-thread injection ------------------------------------------------------------------
++//
++// Another thread (an app feeding its touch controls) posts events here; begin_frame drains them
++// on the run thread as device events, just before the latch. Same contract as the script's
++// events: a whole frame sees whole states, and GetKeyDown/GetKeyUp keep their edges.
++
++namespace {
++struct Injected {
++    enum class Kind { Key, Touch } kind;
++    int code = 0;      // KeyCode; touch contact source
++    bool down = false;
++    float x = 0, y = 0;
++};
++std::mutex g_inject_mutex;
++std::deque<Injected> g_inject;
++constexpr size_t kMaxInjected = 512;
++}  // namespace
++
++void inject_key(int keycode, bool down) {
++    std::lock_guard<std::mutex> lock(g_inject_mutex);
++    if (g_inject.size() >= kMaxInjected) g_inject.pop_front();
++    g_inject.push_back({Injected::Kind::Key, keycode, down, 0.0f, 0.0f});
++}
++
++void inject_touch(int source, bool down, float x, float y) {
++    std::lock_guard<std::mutex> lock(g_inject_mutex);
++    if (g_inject.size() >= kMaxInjected) g_inject.pop_front();
++    g_inject.push_back({Injected::Kind::Touch, source, down, x, y});
++}
++
++static void drain_injections() {
++    std::deque<Injected> pending;
++    {
++        std::lock_guard<std::mutex> lock(g_inject_mutex);
++        pending.swap(g_inject);
++    }
++    for (const Injected& e : pending) {
++        if (e.kind == Injected::Kind::Key) key_event(e.code, e.down);
++        else touch_contact(e.code, e.down, e.x, e.y);
++    }
++}
++
+ // --- frame -----------------------------------------------------------------------------------
+ 
+ // Input.GetJoystickNames from the live joysticks: index = number - 1, "" for a gap. Unity's list ends at the
+@@ -513,6 +556,7 @@ void begin_frame(int frame, float dt) {
+     // platform's pump then delivers through the same handler as real keys.
+     script_poll(frame);
+     platform_poll(frame);
++    drain_injections();  // another thread's inject_key/inject_touch, as device events
+ 
+     // Latch held state and both edges, then clear the edges. Like Unity's legacy input, a key
+     // pressed and released between two latches reads GetKeyDown and GetKeyUp in the same frame
+diff --git a/runtime/input/input.h b/runtime/input/input.h
+index 1fb7743..f96f071 100644
+--- a/runtime/input/input.h
++++ b/runtime/input/input.h
+@@ -52,6 +52,14 @@ void joystick_axis(int number, int axis, float value);
+ // Focus loss releases every key and button, as Unity's player does (and cancels touches).
+ void release_all();
+ 
++// Live injection from another thread (an app's UI/render thread feeding a game's touch controls):
++// the events queue under a mutex and are applied as device events at the next begin_frame, before
++// the latch — a frame always sees whole states, no live state is written cross-thread. The queue
++// holds at most 512 events and drops the oldest beyond that (a stalled run loop must not grow
++// memory). Touch coordinates are the same device pixels, origin bottom-left, as touch_contact.
++void inject_key(int keycode, bool down);
++void inject_touch(int source, bool down, float x, float y);
++
+ // Touch screens: a device contact `source` (any number, unique while that contact lasts) is down
+ // at x, y (pixels, origin bottom-left), or lifted. Each contact is a finger with Unity's
+ // fingerId, the lowest one free. With simulate_mouse_with_touches (Unity's default), the finger
+diff --git a/tests/input/input_test.cpp b/tests/input/input_test.cpp
+index 67769d9..0a28334 100644
+--- a/tests/input/input_test.cpp
++++ b/tests/input/input_test.cpp
+@@ -6,6 +6,7 @@
+ //   including sub-frame press+release and release+press edge latching;
+ // - RADICAL_INPUT_SCRIPT parsing and playback: comments, startup frame -1 connect, down/up/tap, mouse/scroll,
+ //   joystick axis/button, quoted UTF-8 text with '#', end teardown, and malformed-script rejection;
++// - cross-thread injection (inject_key/inject_touch): queued events applied at the next begin_frame;
+ // - touch-to-mouse simulation: Began/Moved/Stationary/Ended/Canceled phases, fingerId assignment, first-finger
+ //   mouse ownership (second finger never hijacks Mouse0), simulate_mouse_with_touches off, multi_touch off.
+ #include <cmath>
+@@ -699,6 +700,34 @@ void test_malformed_scripts(const char* self_exe, const radical::test::TempDir&
+ 
+ }  // namespace
+ 
++// Cross-thread injection: inject_key/inject_touch queue events, begin_frame applies them as
++// device events before the latch — whole frames, edges intact, as with any other device.
++void test_injection() {
++    int frame = 500;
++    const int kX = input::keycode_from_enum_name("X");
++    input::release_all();
++
++    input::inject_key(kX, true);
++    input::inject_touch(7, true, 10.0f, 20.0f);
++    input::begin_frame(frame++, 0.016f);
++    expect(input::get_key(kX) && input::get_key_down(kX) && !input::get_key_up(kX),
++           "injected key: held, down edge, no up edge");
++    expect(input::touch_count() >= 1, "injected touch is live");
++
++    input::inject_key(kX, false);
++    input::inject_touch(7, false, 10.0f, 20.0f);
++    input::begin_frame(frame++, 0.016f);
++    expect(!input::get_key(kX) && input::get_key_up(kX), "injected key: released with up edge");
++    input::begin_frame(frame++, 0.016f);
++    expect(input::touch_count() == 0, "lifted injected touch is gone");
++
++    // An unknown key name's code is ignored rather than corrupting the state.
++    input::inject_key(input::key::None, true);
++    input::begin_frame(frame++, 0.016f);
++    expect(!input::get_key(input::key::None), "key::None injection is a no-op");
++    input::release_all();
++}
++
+ int main(int argc, char** argv) {
+     if (argc == 3 && std::strcmp(argv[1], "--check-bad-script") == 0) {
+         radical::test::set_env("RADICAL_INPUT_SCRIPT", argv[2]);
+@@ -741,6 +770,7 @@ int main(int argc, char** argv) {
+     test_input_script_playback(script_path);
+     test_axes_and_smoothing();
+     test_key_frame_transitions();
++    test_injection();
+     test_touch_to_mouse();
+     test_malformed_scripts(argv[0], tmp);
  
 -- 
 2.39.5

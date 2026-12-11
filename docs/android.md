@@ -206,14 +206,14 @@ fallback whenever there is no game. The engine-side notes (`docs/android-engine.
 
 ## What's left
 
-1. **Touch input into the engine.** The picture flows engine → screen (above); the reverse path
-   does not yet: `TouchControlsView` state has no way into `input_headless`, so the game sees no
-   touches. The contract to keep is the same one the present path used — a small JNI hook in
-   `hosts/android/` fed from Kotlin per frame, resolved through the runtime's input layer.
-   The run loop also has no stop hook yet (`ENGINE_FRAMES` is a ~36 h budget instead).
-   **AArch64 game code** is the other half: `dn2cpp`/the recovered pipeline target Windows x64 and
-   Vita armv7 today, so `GameAssembly.so` for Android is its own task — until one exists the
-   engine boots, finds no game code and the screen stays on the demo/black path.
+1. **AArch64 game code.** `dn2cpp`/the recovered pipeline target Windows x64 and Vita armv7
+   today, so `GameAssembly.so` for Android is its own task — until one exists the engine boots,
+   finds no game code and the screen stays on the demo/black path. The run loop also has no stop
+   hook yet (`ENGINE_FRAMES` is a ~36 h budget instead).
+   *Touch input is in*: `EngineInput` diffs the overlay's `InputState` into Unity KeyCode edges
+   (`LeftArrow`/`RightArrow`/`UpArrow`/`DownArrow`, X, Z, Return, P — T2D's bindings from
+   `scripts/input/*.txt`) → `injectKey` → the engine's cross-thread queue → `begin_frame` latches
+   them like any device, so `GetKeyDown` reads each press for exactly one frame.
 2. **Texture-pack rendering.** `stage_data.py` puts the pack in assets; the renderer that decodes
    Radical's format-8 pages and draws them belongs with the engine target.
 3. **Audio.** Not in the shell yet; the engine's audio brings it.

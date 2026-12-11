@@ -7,6 +7,7 @@ import android.view.Surface
 import io.xob0t.t2d.gl.GlCaps
 import io.xob0t.t2d.gl.GlException
 import io.xob0t.t2d.gl.GlLog
+import io.xob0t.t2d.input.EngineInput
 import io.xob0t.t2d.input.InputState
 import io.xob0t.t2d.settings.RenderConfig
 
@@ -264,6 +265,8 @@ class RenderThread(
                 .coerceAtMost(0.1f)
 
             renderer.resize(w, h)
+            // Controls → engine keys (no-op unless the engine is running).
+            EngineInput.sync(input)
             renderer.draw(input, cfg, scaler.scale, dtSec)
 
             if (!egl.swap(window)) {
