@@ -6,7 +6,8 @@ import io.xob0t.t2d.game.NativeEngine
  * Turns the touch overlay's [InputState] into engine key events — the reverse of the present
  * pipeline: controls → `injectKey` → the engine's input queue → Unity's GetKey on the run thread.
  *
- * The bindings are T2D's own, as its input scripts drive them (`scripts/input/*.txt`):
+ * The bindings are T2D's own, as its input scripts drive them (the t2d scripts under
+ * `scripts/input/`):
  * arrows = walk and menu navigation, X = jump / confirm, Z = shoot, Return = menu confirm,
  * P = pause. Edges only: each press and release is one event, so Unity's GetKeyDown reads it for
  * exactly one frame, as with a real keyboard.
