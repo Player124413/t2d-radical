@@ -1,5 +1,5 @@
 diff --git a/meson.build b/meson.build
-index 70d824f..7ee37e6 100644
+index 70d824f..a31b129 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -147,20 +147,28 @@ else
@@ -22,7 +22,7 @@ index 70d824f..7ee37e6 100644
 -    error('SDL3, SDL2, or GLFW are required to build dxvk-native')
 +  if platform == 'android'
 +    # The host app supplies the surface through Radical's own factory; no SDL/GLFW here.
-+    compiler_args += ['-DDXVK_WSI_ANDROID']
++    compiler_args += ['-DDXVK_WSI_ANDROID', '-DVK_USE_PLATFORM_ANDROID_KHR']
 +    lib_sdl3 = disabler()
 +    lib_sdl2 = disabler()
 +    lib_glfw = disabler()
