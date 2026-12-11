@@ -2,13 +2,15 @@
 
     python -I -B -m unittest discover -s recovered/tests -p "test_embed_zip.py" -v
 
-- A `lib/<abi>/libgame.so` member lands in `jniLibs/<abi>/libgame.so` and its loadable base name
-  goes to `assets/embedded/libs.txt`.
-- A bare `engine.so` whose ELF header says aarch64 is placed by its e_machine, not by folder
-  guesses; a library without the `lib` prefix is renamed to one.
-- A zip-slip member (`../evil.so`) is refused before anything is written.
+- Everything next to the `*_Data` folder (GameAssembly.so, plugins, the data tree) is mirrored
+  into `assets/game/`, preserving the zip's layout and dropping only a wrapper folder above the
+  game root; a libraries-only zip embeds its `*.so` flat, at the assets root.
+- Every library must be ELF; a `GameAssembly.so` that is not arm64 is refused (it could never
+  load on the device). Two same-named libraries in a flat zip are refused.
+- Zip-slip members are refused before anything is written.
 - Unity `*_Data/` content is reported always, copied only with `--data`, and only under the size
-  cap; past the cap it is skipped with the reason kept in the report.
+  cap; past the cap it is skipped with the reason kept in the report. The libraries themselves
+  are always copied — they are the point of a dispatch.
 - A zip with neither libraries nor data is refused.
 """
 
@@ -60,28 +62,26 @@ class EmbedZipTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_lib_by_folder_and_elf(self):
+    def test_libraries_only_zip_embeds_flat(self):
         zip_path = make_zip(self.root / "g.zip", {
             "lib/arm64-v8a/libgame.so": elf_header(183) + b"\0" * 64,
-            "lib/armeabi-v7a/libgame.so": elf_header(40) + b"\0" * 64,
         })
         report = self.m.embed(zip_path, self.app)
         self.assertTrue(report["written"])
-        self.assertTrue((self.app / "src/main/jniLibs/arm64-v8a/libgame.so").is_file())
-        self.assertTrue((self.app / "src/main/jniLibs/armeabi-v7a/libgame.so").is_file())
-        libs_txt = (self.app / "src/main/assets/embedded/libs.txt").read_text()
-        self.assertEqual(libs_txt.strip().splitlines(), ["game"])
+        self.assertEqual(report["libs"][0][0], "arm64-v8a")
+        # No data folder: the library lands flat at the assets root, under its own name.
+        self.assertTrue((self.app / "src/main/assets/game/libgame.so").is_file())
+        self.assertFalse((self.app / "src/main/jniLibs").exists())
 
-    def test_bare_so_placed_by_elf_machine(self):
+    def test_bare_so_keeps_its_name(self):
         zip_path = make_zip(self.root / "g.zip", {
             "engine.so": elf_header(183) + b"\0" * 8,
         })
         self.m.embed(zip_path, self.app)
-        self.assertTrue((self.app / "src/main/jniLibs/arm64-v8a/libengine.so").is_file())
-        libs_txt = (self.app / "src/main/assets/embedded/libs.txt").read_text()
-        self.assertIn("engine", libs_txt)
+        # The engine dlopens exact file names; nothing is renamed to a lib* prefix.
+        self.assertTrue((self.app / "src/main/assets/game/engine.so").is_file())
 
-    def test_unknown_abi_refused(self):
+    def test_non_elf_refused(self):
         zip_path = make_zip(self.root / "g.zip", {
             "weird/engine.so": b"not an elf at all",
         })
@@ -95,7 +95,61 @@ class EmbedZipTest(unittest.TestCase):
         with self.assertRaises(self.m.Refused):
             self.m.embed(zip_path, self.app)
         self.assertFalse((self.root / "evil.so").exists())
-        self.assertFalse((self.app / "src/main/jniLibs").exists())
+        self.assertFalse((self.app / "src/main/assets/game").exists())
+
+    def test_game_assembly_with_data_at_root(self):
+        zip_path = make_zip(self.root / "g.zip", {
+            "GameAssembly.so": elf_header(183) + b"\0" * 8,
+            "Terminator 2D NO FATE_Data/level0": b"x" * 100,
+        })
+        # The library is the point of a dispatch: embedded even without --data.
+        report = self.m.embed(zip_path, self.app, with_data=False)
+        self.assertEqual(len(report["libs"]), 1)
+        self.assertTrue((self.app / "src/main/assets/game/GameAssembly.so").is_file())
+        self.assertEqual(report["data_members"], 1)
+        self.assertIsNotNone(report["data_skipped"])
+        self.assertFalse(
+            (self.app / "src/main/assets/game/Terminator 2D NO FATE_Data").exists()
+        )
+
+        # With --data the tree lands beside it, at the game-root-relative path.
+        report = self.m.embed(zip_path, self.app, with_data=True,
+                              max_data_bytes=1024 * 1024)
+        self.assertIsNone(report["data_skipped"])
+        copied = self.app / "src/main/assets/game/Terminator 2D NO FATE_Data/level0"
+        self.assertEqual(copied.read_bytes(), b"x" * 100)
+
+    def test_x86_game_assembly_refused(self):
+        zip_path = make_zip(self.root / "g.zip", {
+            "GameAssembly.so": elf_header(62) + b"\0" * 8,  # x86_64
+            "Terminator 2D NO FATE_Data/level0": b"x",
+        })
+        with self.assertRaises(self.m.Refused) as ctx:
+            self.m.embed(zip_path, self.app, with_data=True)
+        self.assertIn("arm64", str(ctx.exception))
+
+    def test_wrapper_folder_stripped(self):
+        # Junk above the game root (a wrapper directory) is dropped; the game root keeps its
+        # layout under assets/game.
+        zip_path = make_zip(self.root / "g.zip", {
+            "Game/GameAssembly.so": elf_header(183),
+            "Game/Terminator 2D NO FATE_Data/sub/a": b"a",
+            "Game/readme.txt": b"hi",
+        })
+        self.m.embed(zip_path, self.app, with_data=True, max_data_bytes=1024)
+        self.assertTrue((self.app / "src/main/assets/game/GameAssembly.so").is_file())
+        self.assertTrue(
+            (self.app / "src/main/assets/game/Terminator 2D NO FATE_Data/sub/a").is_file()
+        )
+        self.assertTrue((self.app / "src/main/assets/game/readme.txt").is_file())
+
+    def test_flat_duplicate_names_refused(self):
+        zip_path = make_zip(self.root / "g.zip", {
+            "a/libfoo.so": elf_header(183),
+            "b/libfoo.so": elf_header(183) + b"\0",
+        })
+        with self.assertRaises(self.m.Refused):
+            self.m.embed(zip_path, self.app)
 
     def test_data_copied_only_with_flag_and_under_cap(self):
         members = {
@@ -106,7 +160,7 @@ class EmbedZipTest(unittest.TestCase):
 
         # Without --data: reported, never copied.
         report = self.m.embed(zip_path, self.app, with_data=False)
-        self.assertEqual(report["data_members"], 1)
+        self.assertEqual(report["data_members"], 2)
         self.assertIsNotNone(report["data_skipped"])
         self.assertFalse((self.app / "src/main/assets/game").exists())
 
@@ -122,15 +176,6 @@ class EmbedZipTest(unittest.TestCase):
         self.assertIsNotNone(report["data_skipped"])
         self.assertIn("exceeds", report["data_skipped"])
 
-    def test_data_path_kept_from_data_folder_down(self):
-        # Junk above the data folder (a wrapper directory) is dropped.
-        zip_path = make_zip(self.root / "g.zip", {
-            "game/Terminator 2D NO FATE_Data/sub/a": b"a",
-        })
-        self.m.embed(zip_path, self.app, with_data=True, max_data_bytes=1024)
-        copied = self.app / "src/main/assets/game/Terminator 2D NO FATE_Data/sub/a"
-        self.assertTrue(copied.is_file())
-
     def test_nothing_to_embed_refused_main(self):
         zip_path = make_zip(self.root / "g.zip", {"readme.txt": b"hello"})
         self.assertEqual(self.m.main([str(zip_path), "--app", str(self.app)]), 1)
@@ -142,12 +187,10 @@ class EmbedZipTest(unittest.TestCase):
         report = self.m.embed(zip_path, self.app, dry_run=True)
         self.assertFalse(report["written"])
         self.assertEqual(len(report["libs"]), 1)
-        self.assertFalse((self.app / "src/main/jniLibs").exists())
+        self.assertFalse((self.app / "src/main/assets/game").exists())
 
     def test_not_a_zip_refused(self):
         plain = self.root / "not.zip"
-        plain.write_bytes(b"PK\x03\x04 but not really")
-        # zipfile.is_zipfile may still accept a crafted header; use a clearly wrong file.
         plain.write_bytes(b"hello")
         with self.assertRaises(self.m.Refused):
             self.m.embed(plain, self.app)

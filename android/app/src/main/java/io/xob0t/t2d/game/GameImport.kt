@@ -2,6 +2,7 @@ package io.xob0t.t2d.game
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.AssetManager
 import android.net.Uri
 import java.io.File
 import java.io.IOException
@@ -16,7 +17,13 @@ import java.util.zip.ZipFile
  * (`tools/port.py`, `recovered/build.py`): `GameAssembly.dll` and `global-metadata.dat` must both
  * hash to a known build. An archive with only the Unity data folder (no identity files) imports
  * as "unverified" — the engine can still read it, nothing here refuses to keep the player's own
- * files. Anything else is refused with a reason the launcher shows.
+ * files. An identity file the port has never seen (an Android `GameAssembly.so`, a newer build)
+ * also imports as "unverified" with its hash recorded: a wrong version surfaces as a runtime
+ * error in the engine, not as a refusal to keep the player's files.
+ *
+ * [ensureEmbedded] is the CI half of the same pipeline: it lifts the game files an earlier
+ * workflow dispatch embedded into `assets/game/` into the same `filesDir/game/` folder, so an APK
+ * built with `game_zip_url` runs without a manual import.
  *
  * Extraction is zip-slip-proof (every entry's canonical path must stay inside the temp folder),
  * capped in total size, written to a temp folder and only swapped into place after verification,
@@ -28,8 +35,15 @@ object GameImport {
     const val GAME_DATA = "Terminator 2D NO FATE_Data"
 
     private const val PREFS_NAME = "t2d_game"
+
+    /** Where CI-embedded game files live in the APK (scripts/android/embed_zip.py). */
+    private const val EMBEDDED_ASSET_DIR = "game"
+
     private const val KEY_STATE = "state"
     private const val KEY_ROOT = "root"
+
+    /** Set once the embedded-files lift has run, whatever its outcome (a one-time lift). */
+    private const val KEY_EMBEDDED_DONE = "embedded_done"
     private const val KEY_BUILD = "build"
     private const val KEY_DETAIL = "detail"
 
@@ -121,9 +135,108 @@ object GameImport {
     }
 
     /**
+     * Lifts the game files embedded by CI (`assets/game/`, scripts/android/embed_zip.py) into
+     * `filesDir/game/`, the same folder the launcher's import produces. Blocking I/O — call it
+     * off the main thread. Returns null when there is nothing to do (already imported, or the APK
+     * carries no embedded files), otherwise the recorded status. Synchronized with [importZip]:
+     * both publish the same folder.
+     */
+    @Synchronized
+    fun ensureEmbedded(context: Context): Status? {
+        val app = context.applicationContext
+        val p = prefs(app)
+        if (p.getBoolean(KEY_EMBEDDED_DONE, false)) return null
+        if (p.getString(KEY_STATE, "none") in setOf(STATE_READY, STATE_UNVERIFIED)) {
+            p.edit().putBoolean(KEY_EMBEDDED_DONE, true).apply()
+            return null
+        }
+        val top = app.assets.list(EMBEDDED_ASSET_DIR) ?: return null
+        if (top.isEmpty()) {
+            p.edit().putBoolean(KEY_EMBEDDED_DONE, true).apply()
+            return null
+        }
+
+        val tmp = File(app.filesDir, "game.tmp-${System.nanoTime()}")
+        if (tmp.exists()) tmp.deleteRecursively()
+        if (!tmp.mkdirs()) return record(app, Status(State.FAILED, detail = "cannot create ${tmp.name}"))
+        return try {
+            copyAssets(app.assets, "", tmp)
+            when (val v = verify(tmp)) {
+                is Verified.Ok -> {
+                    val final = File(app.filesDir, "game")
+                    if (final.exists()) final.deleteRecursively()
+                    if (!tmp.renameTo(final)) {
+                        record(app, Status(State.FAILED, detail = "cannot publish game folder"))
+                    } else {
+                        val dataParent = File(final, v.dataParent.relativeTo(tmp).path)
+                        prefs(app).edit()
+                            .putString(
+                                KEY_STATE,
+                                if (v.verified) STATE_READY else STATE_UNVERIFIED
+                            )
+                            .putString(KEY_ROOT, dataParent.absolutePath)
+                            .putString(KEY_BUILD, v.build ?: "embedded")
+                            .remove(KEY_DETAIL)
+                            .apply()
+                        Status(
+                            if (v.verified) State.READY else State.READY_UNVERIFIED,
+                            v.build ?: "embedded"
+                        )
+                    }
+                }
+
+                Verified.NoFiles -> record(app, Status(State.NO_GAME_FILES))
+                is Verified.WrongBuild -> record(app, Status(State.WRONG_BUILD, v.build))
+            }
+        } catch (e: IOException) {
+            record(app, Status(State.FAILED, detail = e.message))
+        } catch (e: SecurityException) {
+            record(app, Status(State.FAILED, detail = e.message))
+        } finally {
+            if (tmp.exists()) tmp.deleteRecursively()
+            // One lift per install, whatever the outcome: a zip with no data folder must not be
+            // re-extracted on every launch. A crash mid-lift leaves this unset and retries.
+            p.edit().putBoolean(KEY_EMBEDDED_DONE, true).apply()
+        }
+    }
+
+    /** Recursively copies `assets/game/<rel>` into `destRoot/<rel>`; returns bytes written. */
+    private fun copyAssets(am: AssetManager, rel: String, destRoot: File): Long {
+        val assetPath = if (rel.isEmpty()) EMBEDDED_ASSET_DIR else "$EMBEDDED_ASSET_DIR/$rel"
+        val children = am.list(assetPath).orEmpty()
+        if (children.isEmpty()) {
+            // A file (AssetManager.list returns nothing for one).
+            val out = File(destRoot, rel)
+            out.parentFile?.mkdirs()
+            var total = 0L
+            am.open(assetPath).use { ins ->
+                out.outputStream().use { outs ->
+                    val buf = ByteArray(COPY_BUFFER)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_EXTRACTED_BYTES) {
+                            throw IOException("embedded game files expand past 6 GiB")
+                        }
+                        outs.write(buf, 0, n)
+                    }
+                }
+            }
+            return total
+        }
+        var total = 0L
+        for (child in children) {
+            total += copyAssets(am, if (rel.isEmpty()) child else "$rel/$child", destRoot)
+        }
+        return total
+    }
+
+    /**
      * Imports [uri] (a zip the player picked). Blocking — call it off the main thread; returns
      * the status it recorded, success or failure.
      */
+    @Synchronized
     fun importZip(context: Context, uri: Uri): Status {
         val app = context.applicationContext
         val cache = File(app.cacheDir, "import-${System.nanoTime()}.zip")
@@ -256,26 +369,27 @@ object GameImport {
             ?: return Verified.NoFiles
         val dataParent = dataDir.parentFile ?: return Verified.NoFiles
 
-        val dll = root.walkTopDown().maxDepth(MAX_FIND_DEPTH)
-            .firstOrNull { it.isFile && it.name == "GameAssembly.dll" }
+        // The identity file is the Windows DLL (known builds) or the Android/Unix .so: both are
+        // what the engine dlopens as the game's own code.
+        val identity = root.walkTopDown().maxDepth(MAX_FIND_DEPTH)
+            .firstOrNull { it.isFile && (it.name == "GameAssembly.dll" || it.name == "GameAssembly.so") }
         val meta = root.walkTopDown().maxDepth(MAX_FIND_DEPTH)
             .firstOrNull { it.isFile && it.name == "global-metadata.dat" }
 
-        if (dll == null && meta == null) {
+        if (identity == null) {
             // Data only: usable, but nothing to prove the build with.
             return Verified.Ok(dataParent, build = null, verified = false)
         }
-        if (dll == null || meta == null) {
-            return Verified.WrongBuild(build = null)
-        }
-        val dllSha = sha256(dll)
-        val metaSha = sha256(meta)
+        val identitySha = sha256(identity)
+        val metaSha = meta?.let { sha256(it) }
         for ((knownDll, knownMeta, name) in KNOWN_BUILDS) {
-            if (dllSha == knownDll && metaSha == knownMeta) {
+            if (identitySha == knownDll && metaSha == knownMeta) {
                 return Verified.Ok(dataParent, build = name, verified = true)
             }
         }
-        return Verified.WrongBuild(build = "unknown (${dllSha.take(12)}…)")
+        // Unknown identity — an Android GameAssembly.so has its own hash for every build — keep the
+        // files, record the hash, and let the engine be the judge at runtime.
+        return Verified.Ok(dataParent, build = "unknown (${identitySha.take(12)}…)", verified = false)
     }
 
     private fun sha256(file: File): String {
