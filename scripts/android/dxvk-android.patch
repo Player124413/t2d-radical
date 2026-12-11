@@ -1,0 +1,187 @@
+diff --git a/meson.build b/meson.build
+index 70d824f..7ee37e6 100644
+--- a/meson.build
++++ b/meson.build
+@@ -147,20 +147,28 @@ else
+     './include/native/directx'
+   ]
+ 
+-  lib_sdl3 = dependency('SDL3', required: false)
+-  lib_sdl2 = dependency('SDL2', required: false)
+-  lib_glfw = dependency('glfw', required: false)
+-  if lib_sdl3.found()
+-    compiler_args += ['-DDXVK_WSI_SDL3']
+-  endif
+-  if lib_sdl2.found()
+-    compiler_args += ['-DDXVK_WSI_SDL2']
+-  endif
+-  if lib_glfw.found()
+-    compiler_args += ['-DDXVK_WSI_GLFW']
+-  endif
+-  if (not lib_sdl3.found() and not lib_sdl2.found() and not lib_glfw.found())
+-    error('SDL3, SDL2, or GLFW are required to build dxvk-native')
++  if platform == 'android'
++    # The host app supplies the surface through Radical's own factory; no SDL/GLFW here.
++    compiler_args += ['-DDXVK_WSI_ANDROID']
++    lib_sdl3 = disabler()
++    lib_sdl2 = disabler()
++    lib_glfw = disabler()
++  else
++    lib_sdl3 = dependency('SDL3', required: false)
++    lib_sdl2 = dependency('SDL2', required: false)
++    lib_glfw = dependency('glfw', required: false)
++    if lib_sdl3.found()
++      compiler_args += ['-DDXVK_WSI_SDL3']
++    endif
++    if lib_sdl2.found()
++      compiler_args += ['-DDXVK_WSI_SDL2']
++    endif
++    if lib_glfw.found()
++      compiler_args += ['-DDXVK_WSI_GLFW']
++    endif
++    if (not lib_sdl3.found() and not lib_sdl2.found() and not lib_glfw.found())
++      error('SDL3, SDL2, or GLFW are required to build dxvk-native')
++    endif
+   endif
+   
+   dxvk_name_prefix = 'dxvk_'
+diff --git a/src/wsi/android/wsi_platform_android.cpp b/src/wsi/android/wsi_platform_android.cpp
+new file mode 100644
+index 0000000..673f47b
+--- /dev/null
++++ b/src/wsi/android/wsi_platform_android.cpp
+@@ -0,0 +1,75 @@
++#if defined(DXVK_WSI_ANDROID)
++
++#include "../wsi_platform.h"
++#include "../../util/util_error.h"
++#include "../../util/util_win32_compat.h"
++
++#include <vulkan/vulkan.h>
++#include <android/native_window.h>
++
++namespace dxvk::wsi {
++
++  // The visible surface is not made here: the host (Radical) passes its own surface factory
++  // into CreateSwapChain, backed by the app's ANativeWindow. This driver only has to exist so
++  // wsi::init() succeeds and so the instance advertises the extensions that surface needs.
++  class AndroidWsiDriver : public WsiDriver {
++  public:
++
++    std::vector<const char *> getInstanceExtensions() override {
++      return { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME };
++    }
++
++    HMONITOR getDefaultMonitor() override { return nullptr; }
++    HMONITOR enumMonitors(uint32_t) override { return nullptr; }
++    HMONITOR enumMonitors(const LUID *[], uint32_t, uint32_t) override { return nullptr; }
++    bool getDisplayName(HMONITOR, WCHAR (&)[32]) override { return false; }
++    bool getDesktopCoordinates(HMONITOR, RECT *) override { return false; }
++    bool getDisplayMode(HMONITOR, uint32_t, WsiMode *) override { return false; }
++    bool getCurrentDisplayMode(HMONITOR, WsiMode *) override { return false; }
++    bool getDesktopDisplayMode(HMONITOR, WsiMode *) override { return false; }
++    WsiEdidData getMonitorEdid(HMONITOR) override { return {}; }
++
++    void getWindowSize(HWND, uint32_t *, uint32_t *) override {}
++    void resizeWindow(HWND, DxvkWindowState *, uint32_t, uint32_t) override {}
++    bool setWindowMode(HMONITOR, HWND, DxvkWindowState *, const WsiMode &) override { return false; }
++    bool enterFullscreenMode(HMONITOR, HWND, DxvkWindowState *, bool) override { return false; }
++    bool leaveFullscreenMode(HWND, DxvkWindowState *, bool) override { return false; }
++    bool restoreDisplayMode() override { return false; }
++    HMONITOR getWindowMonitor(HWND) override { return nullptr; }
++    bool isWindow(HWND) override { return false; }
++    bool isMinimized(HWND) override { return false; }
++    bool isOccluded(HWND) override { return false; }
++    void updateFullscreenWindow(HMONITOR, HWND, bool) override {}
++
++    VkResult createSurface(
++            HWND                         hWindow,
++            PFN_vkGetInstanceProcAddr    pfnVkGetInstanceProcAddr,
++            VkInstance                   instance,
++            VkSurfaceKHR*                pSurface) override {
++      auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
++        pfnVkGetInstanceProcAddr(instance, "vkCreateAndroidSurfaceKHR"));
++      if (!create)
++        return VK_ERROR_EXTENSION_NOT_PRESENT;
++      VkAndroidSurfaceCreateInfoKHR info = { VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR };
++      info.window = reinterpret_cast<ANativeWindow *>(hWindow);
++      return create(instance, &info, nullptr, pSurface);
++    }
++  };
++
++  static bool createAndroidWsiDriver(WsiDriver **driver) {
++    try {
++      *driver = new AndroidWsiDriver();
++    } catch (const DxvkError &e) {
++      return false;
++    }
++    return true;
++  }
++
++  WsiBootstrap AndroidWSI = {
++    "Android",
++    createAndroidWsiDriver
++  };
++
++}
++
++#endif
+diff --git a/src/wsi/meson.build b/src/wsi/meson.build
+index 1d88e2c..232543d 100644
+--- a/src/wsi/meson.build
++++ b/src/wsi/meson.build
+@@ -13,6 +13,7 @@ wsi_src = [
+   'glfw/wsi_monitor_glfw.cpp',
+   'glfw/wsi_platform_glfw.cpp',
+   'glfw/wsi_window_glfw.cpp',
++  'android/wsi_platform_android.cpp',
+ ]
+ 
+ wsi_deps = [ dep_displayinfo ]
+@@ -21,11 +22,13 @@ if platform == 'windows'
+   lib_setupapi = cpp.find_library('setupapi')
+   wsi_deps += [ lib_setupapi ]
+ else
+-  wsi_deps += [
+-    lib_sdl3.partial_dependency(compile_args: true, includes: true),
+-    lib_sdl2.partial_dependency(compile_args: true, includes: true),
+-    lib_glfw.partial_dependency(compile_args: true, includes: true),
+-  ]
++  if platform != 'android'
++    wsi_deps += [
++      lib_sdl3.partial_dependency(compile_args: true, includes: true),
++      lib_sdl2.partial_dependency(compile_args: true, includes: true),
++      lib_glfw.partial_dependency(compile_args: true, includes: true),
++    ]
++  endif
+ endif
+ 
+ wsi_lib = static_library('wsi', wsi_src,
+diff --git a/src/wsi/wsi_platform.cpp b/src/wsi/wsi_platform.cpp
+index c6f12bd..e5964ec 100644
+--- a/src/wsi/wsi_platform.cpp
++++ b/src/wsi/wsi_platform.cpp
+@@ -20,6 +20,9 @@ namespace dxvk::wsi {
+ #endif
+ #if defined(DXVK_WSI_GLFW)
+     &GlfwWSI,
++#endif
++#if defined(DXVK_WSI_ANDROID)
++    &AndroidWSI,
+ #endif
+   };
+ 
+diff --git a/src/wsi/wsi_platform.h b/src/wsi/wsi_platform.h
+index 80dd8c5..130f831 100644
+--- a/src/wsi/wsi_platform.h
++++ b/src/wsi/wsi_platform.h
+@@ -114,6 +114,9 @@ namespace dxvk::wsi {
+ #if defined(DXVK_WSI_GLFW)
+   extern WsiBootstrap GlfwWSI;
+ #endif
++#if defined(DXVK_WSI_ANDROID)
++  extern WsiBootstrap AndroidWSI;
++#endif
+ 
+   void init();
+   void quit();
