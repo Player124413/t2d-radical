@@ -160,8 +160,7 @@ object GameImport {
         if (tmp.exists()) tmp.deleteRecursively()
         if (!tmp.mkdirs()) return record(app, Status(State.FAILED, detail = "cannot create ${tmp.name}"))
         return try {
-            val written = LongArray(1)
-            copyAssets(app.assets, "", tmp, written)
+            copyAssets(app.assets, "", tmp)
             when (val v = verify(tmp)) {
                 is Verified.Ok -> {
                     val final = File(app.filesDir, "game")
@@ -201,33 +200,36 @@ object GameImport {
         }
     }
 
-    /** Recursively copies `assets/game/<rel>` into `destRoot/<rel>`, capped like a zip import. */
-    private fun copyAssets(am: AssetManager, rel: String, destRoot: File, written: LongArray) {
+    /** Recursively copies `assets/game/<rel>` into `destRoot/<rel>`; returns bytes written. */
+    private fun copyAssets(am: AssetManager, rel: String, destRoot: File): Long {
         val assetPath = if (rel.isEmpty()) EMBEDDED_ASSET_DIR else "$EMBEDDED_ASSET_DIR/$rel"
         val children = am.list(assetPath).orEmpty()
         if (children.isEmpty()) {
             // A file (AssetManager.list returns nothing for one).
             val out = File(destRoot, rel)
             out.parentFile?.mkdirs()
+            var total = 0L
             am.open(assetPath).use { ins ->
                 out.outputStream().use { outs ->
                     val buf = ByteArray(COPY_BUFFER)
                     while (true) {
                         val n = ins.read(buf)
                         if (n < 0) break
-                        written[0] += n
-                        if (written[0] > MAX_EXTRACTED_BYTES) {
+                        total += n
+                        if (total > MAX_EXTRACTED_BYTES) {
                             throw IOException("embedded game files expand past 6 GiB")
                         }
                         outs.write(buf, 0, n)
                     }
                 }
             }
-            return
+            return total
         }
+        var total = 0L
         for (child in children) {
-            copyAssets(am, if (rel.isEmpty()) child else "$rel/$child", destRoot, written)
+            total += copyAssets(am, if (rel.isEmpty()) child else "$rel/$child", destRoot)
         }
+        return total
     }
 
     /**
