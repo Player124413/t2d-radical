@@ -1,6 +1,7 @@
 package io.xob0t.t2d.game
 
 import android.util.Log
+import android.view.Surface
 
 /**
  * JNI surface of `libradical.so` — the Radical engine built in CI (`.github/workflows/android.yml`,
@@ -55,7 +56,35 @@ object NativeEngine {
         return nativeRun(gameDir, frames)
     }
 
+    /**
+     * The hidden SurfaceView's window: the engine's tiny frame-boundary swap chain presents to it
+     * (device_d3d11 on Android). Null detaches (surface destroyed).
+     */
+    fun setSurface(surface: Surface?) {
+        if (!isLoaded) return
+        try {
+            nativeSetSurface(surface)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeSetSurface failed", t)
+        }
+    }
+
+    /**
+     * Where engine frames go: [listener] must expose `onEngineFrame(bytes: ByteArray, w: Int,
+     * h: Int)` — GameActivity implements it and hands the pixels to the GL renderer.
+     */
+    fun setFrameListener(listener: Any?) {
+        if (!isLoaded) return
+        try {
+            nativeSetFrameListener(listener)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeSetFrameListener failed", t)
+        }
+    }
+
     private external fun nativeVersion(): String
     private external fun nativeSetup(filesDir: String): Boolean
     private external fun nativeRun(gameDir: String, frames: Int): Int
+    private external fun nativeSetSurface(surface: Surface?)
+    private external fun nativeSetFrameListener(listener: Any?)
 }
