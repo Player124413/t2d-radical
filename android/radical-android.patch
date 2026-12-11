@@ -1,7 +1,7 @@
 From d7a81ecaf870fd8966a18c2b0f0922e78234027c Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:32 +0000
-Subject: [PATCH 1/5] scripting: AArch64 icall thunks and AAPCS64 struct-return
+Subject: [PATCH 1/6] scripting: AArch64 icall thunks and AAPCS64 struct-return
  rules
 
 stubs_arm64.cpp is the counterpart of stubs_sysv_x64.cpp: the same mmap'd
@@ -398,7 +398,7 @@ index 0000000..2d12f3d
 From 234a78f7d8725d93a3faf89fae9224169e594ce9 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 2/5] android: NDK build of the engine as libradical.so
+Subject: [PATCH 2/6] android: NDK build of the engine as libradical.so
  (arm64-v8a, headless)
 
 CMake gains RADICAL_ANDROID (NDK android.toolchain.cmake, arm64-v8a only):
@@ -1081,7 +1081,7 @@ index 5d10e1d..cc42e01 100644
 From beb76fcb7ec3648d133dfbb9e5a62df1816b6b0a Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:05:45 +0000
-Subject: [PATCH 3/5] render: qualify ptrdiff_t in properties.cpp
+Subject: [PATCH 3/6] render: qualify ptrdiff_t in properties.cpp
 
 Unqualified ptrdiff_t does not resolve with strict libstdc++ (GCC 12);
 std::ptrdiff_t with <cstddef> is the same type on every toolchain, and
@@ -1163,7 +1163,7 @@ index 88a5377..5af345f 100644
 From 7ba411f3062d927bbc733c84986a90ea5b2d57c7 Mon Sep 17 00:00:00 2001
 From: Player124413 <94734830+Player124413@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 22:31:44 +0000
-Subject: [PATCH 4/5] android: clang/bionic fixes for the NDK build
+Subject: [PATCH 4/6] android: clang/bionic fixes for the NDK build
 
 clang rejects [[noreturn]] on the fast_exit function-pointer member of
 host::Platform (the attribute stays on each implementation), and bionic
@@ -1228,7 +1228,7 @@ index fc110f3..c526311 100644
 From 9da367bddfcbc3a3cfc725ae6a2a0c8e1e6ae738 Mon Sep 17 00:00:00 2001
 From: Arena Agent <agent@arena.local>
 Date: Fri, 11 Dec 2026 06:11:18 +0000
-Subject: [PATCH 5/5] android: DXVK-native GPU device on the app's surface,
+Subject: [PATCH 5/6] android: DXVK-native GPU device on the app's surface,
  frames delivered to the launcher
 
 - render.cmake: the RADICAL_ANDROID branch accepts RADICAL_DXVK_NATIVE_DIR and
@@ -1543,6 +1543,58 @@ index cc42e01..e6b6c3c 100644
 +    message(STATUS "Radical Android GPU backend: null (pass -DRADICAL_DXVK_NATIVE_DIR=<prefix> for DXVK-native D3D11)")
 +  endif()
  endif()
+-- 
+2.39.5
+
+
+From 15c41874a4c6be98b8032fe3e888dfdd80a989b7 Mon Sep 17 00:00:00 2001
+From: Arena Agent <agent@arena.local>
+Date: Fri, 11 Dec 2026 06:19:17 +0000
+Subject: [PATCH 6/6] =?UTF-8?q?render(android):=20glob=20the=20dxvk=20libs?=
+ =?UTF-8?q?=20=E2=80=94=20CI=20artifacts=20keep=20only=20versioned=20.so?=
+ =?UTF-8?q?=20files?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ runtime/render/render.cmake | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/render/render.cmake b/runtime/render/render.cmake
+index e6b6c3c..77e6c2f 100644
+--- a/runtime/render/render.cmake
++++ b/runtime/render/render.cmake
+@@ -201,8 +201,18 @@ elseif(RADICAL_ANDROID)
+   set(RADICAL_DXVK_NATIVE_DIR "" CACHE PATH "Prefix containing DXVK-native headers (include/native/...) and libdxvk_d3d11/libdxvk_dxgi")
+   set(_dxvk_found FALSE)
+   if(RADICAL_DXVK_NATIVE_DIR)
+-    find_library(_dxvk_d3d11 NAMES dxvk_d3d11 d3d11 PATHS "${RADICAL_DXVK_NATIVE_DIR}/lib" "${RADICAL_DXVK_NATIVE_DIR}/lib64" NO_DEFAULT_PATH)
+-    find_library(_dxvk_dxgi NAMES dxvk_dxgi dxgi PATHS "${RADICAL_DXVK_NATIVE_DIR}/lib" "${RADICAL_DXVK_NATIVE_DIR}/lib64" NO_DEFAULT_PATH)
++    # Glob instead of find_library: a CI artifact keeps only the versioned .so.<n> real files
++    # (the .so symlinks are flattened away), and find_library looks for exactly lib<name>.so.
++    file(GLOB _dxvk_d3d11_list "${RADICAL_DXVK_NATIVE_DIR}/lib*/libdxvk_d3d11.so*")
++    file(GLOB _dxvk_dxgi_list "${RADICAL_DXVK_NATIVE_DIR}/lib*/libdxvk_dxgi.so*")
++    set(_dxvk_d3d11 "")
++    set(_dxvk_dxgi "")
++    if(_dxvk_d3d11_list)
++      list(GET _dxvk_d3d11_list 0 _dxvk_d3d11)
++    endif()
++    if(_dxvk_dxgi_list)
++      list(GET _dxvk_dxgi_list 0 _dxvk_dxgi)
++    endif()
+     if(_dxvk_d3d11 AND _dxvk_dxgi)
+       set(_dxvk_found TRUE)
+       set(_dxvk_inc_dirs)
+@@ -236,7 +246,7 @@ elseif(RADICAL_ANDROID)
+       set(RADICAL_HAS_GPU TRUE)
+       message(STATUS "Radical Android GPU backend: DXVK-native (${_dxvk_d3d11})")
+     else()
+-      message(FATAL_ERROR "RADICAL_DXVK_NATIVE_DIR=${RADICAL_DXVK_NATIVE_DIR} specified, but libdxvk_d3d11/libdxvk_dxgi not found")
++      message(FATAL_ERROR "RADICAL_DXVK_NATIVE_DIR=${RADICAL_DXVK_NATIVE_DIR} specified, but libdxvk_d3d11/libdxvk_dxgi not found; glob saw: ${_dxvk_d3d11_list} / ${_dxvk_dxgi_list}")
+     endif()
+   else()
+     target_sources(radical_runtime PRIVATE runtime/gfx/null/device_null.cpp)
 -- 
 2.39.5
 
