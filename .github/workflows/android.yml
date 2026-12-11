@@ -81,7 +81,6 @@ jobs:
           cpu_family = 'aarch64'
           cpu = 'armv8-a'
           endian = 'little'
-          needs_exe_wrapper = true
           EOF
       - name: Configure (meson setup)
         run: |
