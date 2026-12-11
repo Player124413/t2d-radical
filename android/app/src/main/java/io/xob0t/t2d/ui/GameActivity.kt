@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import io.xob0t.t2d.R
@@ -51,6 +52,7 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
     private val engineRenderer = EngineFrameRenderer()
     private var engineThread: Thread? = null
     private var engineMode = false
+    private var vulkanWarned = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,7 +104,18 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
         statsWanted = config.showStats
         statsView.visibility = if (statsWanted) View.VISIBLE else View.GONE
         val root = GameImport.gameRoot(this)
-        engineMode = root != null && NativeEngine.isLoaded
+        val vulkan = hasVulkan()
+        engineMode = root != null && NativeEngine.isLoaded && vulkan
+        // The chosen GPU path (DXVK → Vulkan) cannot start without a driver: say so once instead
+        // of a black screen (the ~7% of active devices without Vulkan).
+        if (root != null && NativeEngine.isLoaded && !vulkan && !vulkanWarned) {
+            vulkanWarned = true
+            AlertDialog.Builder(this)
+                .setTitle(R.string.vulkan_missing_title)
+                .setMessage(R.string.vulkan_missing_body)
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+        }
         gameView.rendererFactory = if (engineMode) ({ engineRenderer }) else ({ DemoGameRenderer() })
         EngineInput.enabled = engineMode
         if (engineMode) NativeEngine.setFrameListener(this)
@@ -144,6 +157,10 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
      * (device_d3d11 presents DXVK's tiny swap chain here; nothing is drawn into it). The visible
      * picture flows the other way: engine frames → [onEngineFrame] → [engineRenderer] → gameView.
      */
+    /** PackageManager.FEATURE_VULKAN_HARDWARE (API 24): the system has a Vulkan driver. */
+    private fun hasVulkan(): Boolean =
+        packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE)
+
     private fun installHiddenEngineSurface() {
         val hidden = SurfaceView(this)
         hidden.visibility = View.INVISIBLE

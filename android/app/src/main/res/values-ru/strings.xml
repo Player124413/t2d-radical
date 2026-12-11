@@ -28,6 +28,8 @@
     <string name="pause_edit_controls">Настроить сенсорное управление</string>
     <string name="pause_settings">Настройки</string>
     <string name="pause_quit">Выйти в лаунчер</string>
+    <string name="vulkan_missing_title">Нет Vulkan</string>
+    <string name="vulkan_missing_body">На этом устройстве нет Vulkan-драйвера, поэтому графика игры здесь не запустится. Показана встроенная демо-сцена.</string>
     <string name="stats_format">%1$.0f к/с · p95 %2$.1f мс · масштаб ×%3$.2f · %4$s</string>
 
     <!-- Редактор управления -->

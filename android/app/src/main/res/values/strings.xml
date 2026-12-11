@@ -28,6 +28,8 @@
     <string name="pause_edit_controls">Edit touch controls</string>
     <string name="pause_settings">Settings</string>
     <string name="pause_quit">Quit to launcher</string>
+    <string name="vulkan_missing_title">Vulkan not available</string>
+    <string name="vulkan_missing_body">This device has no Vulkan driver, so the game\'s graphics cannot run here. The built-in demo scene is shown instead.</string>
     <string name="stats_format">%1$.0f fps · p95 %2$.1f ms · scale ×%3$.2f · %4$s</string>
 
     <!-- Touch editor -->
