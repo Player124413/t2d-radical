@@ -72,10 +72,10 @@ jobs:
           NDK="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
           cat > "$RUNNER_TEMP/android-cross.ini" <<EOF
           [binaries]
-          c = "$NDK/aarch64-linux-android24-clang"
-          cpp = "$NDK/aarch64-linux-android24-clang++"
-          ar = "$NDK/llvm-ar"
-          strip = "$NDK/llvm-strip"
+          c = $NDK/aarch64-linux-android24-clang
+          cpp = $NDK/aarch64-linux-android24-clang++
+          ar = $NDK/llvm-ar
+          strip = $NDK/llvm-strip
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
