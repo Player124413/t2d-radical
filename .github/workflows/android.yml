@@ -286,7 +286,10 @@ jobs:
 
       - name: Apply the pipeline patch
         working-directory: radical
-        run: git am "$GITHUB_WORKSPACE/android/recovered-android-arch.patch"
+        run: |
+          git config user.email ci@t2d.local
+          git config user.name t2d-ci
+          git am --3way "$GITHUB_WORKSPACE/android/recovered-android-arch.patch"
 
       - name: Stub the Vita port checkout (locate marker only; every tool is given on the CLI)
         run: |
@@ -373,10 +376,10 @@ jobs:
           {
             echo '### Game code pipeline failed'
             echo '```'
-            grep -E 'Traceback|Refused|rror|FAILED' "$RUNNER_TEMP/gamecode.log" | tail -60 || tail -80 "$RUNNER_TEMP/gamecode.log"
+            grep -Ei 'traceback|refus|error|fatal|no such|failed' "$RUNNER_TEMP/gamecode.log" | tail -80 || tail -80 "$RUNNER_TEMP/gamecode.log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          grep -E 'Refused|error:|Error:' "$RUNNER_TEMP/gamecode.log" | tail -20 | sed 's/^/::error::/' || true
+          grep -Ei 'refus|error:|fatal|exception' "$RUNNER_TEMP/gamecode.log" | tail -20 | sed 's/^/::error::/' || true
 
       - name: Upload GameAssembly.so
         uses: actions/upload-artifact@v4
