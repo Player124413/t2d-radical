@@ -1,5 +1,5 @@
 # Builds the Android port (android/) and runs the staging/embed tests. No game data is needed for
-# the regular build: the APK ships the built-in test scene. A manual dispatch with a game_zip_url
+# the regular build: the APK ships without game code (black screen + a reason message). A manual dispatch with a game_zip_url
 # downloads that zip, embeds its native libraries (and data, size-capped) into the app, and builds
 # an APK with them inside (scripts/android/embed_zip.py).
 #
@@ -266,11 +266,130 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+  # Manual dispatch with game_zip_url: recover the game's IL (Rewind), repair it with the pack's
+  # rules and build the game's code for ARM — GameAssembly.so (android-arm64, dn2cpp + NDK) —
+  # which the embed job ships in the APK beside the game's files.
+  gamecode:
+    if: github.event_name == 'workflow_dispatch' && inputs.game_zip_url != null && inputs.game_zip_url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout t2d-radical
+        uses: actions/checkout@v4
+
+      - name: Checkout Radical (pipeline + --arch android-arm64)
+        uses: actions/checkout@v4
+        with:
+          repository: Player124413/radical
+          ref: 9ad2c41427daaa26fce2ab00ff615563df3c8a19
+          path: radical
+
+      - name: Apply the pipeline patch
+        working-directory: radical
+        run: git am "$GITHUB_WORKSPACE/android/recovered-android-arch.patch"
+
+      - name: Stub the Vita port checkout (locate marker only; every tool is given on the CLI)
+        run: |
+          mkdir -p work/t2d-no-fate-vita/tools/downgrade/repairs
+          touch work/t2d-no-fate-vita/tools/downgrade/repairs/Engine.cs
+          git -C work/t2d-no-fate-vita init -q
+          git -C work/t2d-no-fate-vita add -A
+          git -C work/t2d-no-fate-vita -c user.email=ci@local -c user.name=ci commit -qm stub
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.404'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mono-devel p7zip-full ninja-build unzip
+
+      - name: Rewind (pinned fork) and Mono.Cecil
+        run: |
+          git clone -q https://github.com/xob0t/Rewind-IL2CPP-Decompiler "$RUNNER_TEMP/rewind-src"
+          git -C "$RUNNER_TEMP/rewind-src" checkout -q 39afe895ec48dc68ee4119e7442b643dd8b5569f
+          dotnet build "$RUNNER_TEMP/rewind-src/src/Rewind.Cli" -c Release -m:4 -nodeReuse:false
+          curl -fsSL -o "$RUNNER_TEMP/cecil.nupkg" https://www.nuget.org/api/v2/package/Mono.Cecil/0.10.0-beta6
+          unzip -q "$RUNNER_TEMP/cecil.nupkg" -d "$RUNNER_TEMP/cecil"
+
+      - name: dn2cpp (pinned base + Radical's patch)
+        run: |
+          git clone -q https://github.com/takuma-komatsu/dn2cpp work/dn2cpp
+          git -C work/dn2cpp checkout -q d6fad700aebca027da828577cacbd074084f3cb7
+          git -C work/dn2cpp apply "$GITHUB_WORKSPACE/radical/tools/dn2cpp-radical/dn2cpp-radical.patch"
+
+      - name: Unity 6000.0.60f1 files the pipeline reads (bcl + engine modules)
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/unity.exe" \
+            https://download.unity3d.com/download_unity/61dfb374e36f/Windows64EditorInstaller/UnitySetup64-6000.0.60f1.exe
+          7z x -y "-o$RUNNER_TEMP/unity" "$RUNNER_TEMP/unity.exe" \
+            -ir'!Editor\Data\MonoBleedingEdge\lib\mono\unityaot-win32' \
+            -ir'!Editor\Data\PlaybackEngines\windowsstandalonesupport\Variations\il2cpp' \
+            -ir'!Editor\Data\il2cpp'
+          rm -f "$RUNNER_TEMP/unity.exe"
+          test -d "$RUNNER_TEMP/unity/Editor/Data/MonoBleedingEdge/lib/mono/unityaot-win32"
+
+      - name: Android NDK (aarch64 clang for GameAssembly.so)
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r26b-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          rm -f "$RUNNER_TEMP/ndk.zip"
+
+      - name: Download and unpack the game files
+        env:
+          GAME_ZIP_URL: ${{ inputs.game_zip_url }}
+        run: |
+          curl -fL --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 1800 \
+            -o "$RUNNER_TEMP/game.zip" "$GAME_ZIP_URL"
+          mkdir -p "$RUNNER_TEMP/game"
+          unzip -q "$RUNNER_TEMP/game.zip" -d "$RUNNER_TEMP/game"
+          BIN=$(find "$RUNNER_TEMP/game" -name GameAssembly.dll | head -1)
+          if [ -z "$BIN" ]; then echo '::error::GameAssembly.dll not found in the game zip'; exit 1; fi
+          echo "GAME_DIR=$(dirname "$BIN")" >> "$GITHUB_ENV"
+
+      - name: Recover, restore and build GameAssembly.so (android-arm64)
+        env:
+          RADICAL_ROOT: ${{ github.workspace }}/radical
+          T2D_PORT: ${{ github.workspace }}/work/t2d-no-fate-vita
+          RADICAL_DN2CPP_ROOT: ${{ github.workspace }}/work/dn2cpp
+          ANDROID_NDK_HOME: ${{ runner.temp }}/android-ndk-r26b
+        run: |
+          set -o pipefail
+          REWIND=$(find "$RUNNER_TEMP/rewind-src" -name rewind.exe -path '*Release*' | head -1)
+          CECIL=$(find "$RUNNER_TEMP/cecil" -name Mono.Cecil.dll -path '*net40*' | head -1)
+          CECIL=${CECIL:-$(find "$RUNNER_TEMP/cecil" -name Mono.Cecil.dll | head -1)}
+          python3 -I recovered/build.py --arch android-arm64 --backend dn2cpp --game "$GAME_DIR" \
+            --rewind "$REWIND" --cecil "$CECIL" \
+            --unity "$RUNNER_TEMP/unity/Editor/Data" \
+            --dotnet "$(command -v dotnet)" 2>&1 | tee "$RUNNER_TEMP/gamecode.log" | tail -80
+
+      - name: Surface pipeline errors
+        if: failure()
+        run: |
+          {
+            echo '### Game code pipeline failed'
+            echo '```'
+            grep -E 'Traceback|Refused|rror|FAILED' "$RUNNER_TEMP/gamecode.log" | tail -60 || tail -80 "$RUNNER_TEMP/gamecode.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E 'Refused|error:|Error:' "$RUNNER_TEMP/gamecode.log" | tail -20 | sed 's/^/::error::/' || true
+
+      - name: Upload GameAssembly.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: gameassembly-arm64
+          path: work/recovered-build/android-arm64-dn2cpp/GameAssembly.so
+          if-no-files-found: error
+
   # Manual dispatch with game_zip_url: download → embed → build an APK with the library inside.
   embed:
     if: github.event_name == 'workflow_dispatch' && inputs.game_zip_url != null && inputs.game_zip_url != ''
     runs-on: ubuntu-latest
-    needs: [test, radical, dxvk]
+    needs: [test, radical, dxvk, gamecode]
     steps:
       - name: Checkout t2d-radical
         uses: actions/checkout@v4
@@ -309,6 +428,19 @@ jobs:
 
       - name: Embed libraries and data into the app
         run: python3 scripts/android/embed_zip.py "$RUNNER_TEMP/game.zip" --app android/app --data
+
+      - name: Fetch GameAssembly.so (the game's code for ARM)
+        uses: actions/download-artifact@v4
+        with:
+          name: gameassembly-arm64
+          path: ${{ runner.temp }}/ga
+
+      - name: Place game code beside the game's files
+        run: |
+          ROOT=$(dirname "$(find android/app/src/main/assets/game -name 'GameAssembly.dll' | head -1)")
+          if [ -z "$ROOT" ] || [ ! -d "$ROOT" ]; then echo '::error::embedded game root not found'; exit 1; fi
+          cp "$RUNNER_TEMP/ga/GameAssembly.so" "$ROOT/GameAssembly.so"
+          ls -la "$ROOT" | head -20
 
       - uses: actions/setup-java@v4
         with:
