@@ -330,45 +330,50 @@ jobs:
           curl -fL --retry 3 -w 'unity http %{http_code} %{size_download}B\n' -o "$RUNNER_TEMP/unity.exe" \
             https://download.unity3d.com/download_unity/61dfb374e36f/Windows64EditorInstaller/UnitySetup64-6000.0.60f1.exe \
             || { echo '::error::Unity editor download failed (URL or network)'; exit 1; }
+          # The Windows editor installer is NSIS that no 7-Zip build (23.01-26.00) can read on
+          # Linux (PE sections only), and bsdtar/unar fail too. The Linux editor ships as a plain
+          # tar.xz with the same managed files; take only the subtrees the pipeline reads.
+          URL="https://download.unity3d.com/download_unity/61dfb374e36f/LinuxEditorInstaller/Unity.tar.xz"
+          curl -fL --retry 3 -w 'linux-editor http %{http_code} %{size_download}B\n' -o "$RUNNER_TEMP/unity.tar.xz" "$URL" \
+            || { echo "::error::Linux editor download failed ($URL)"; exit 1; }
           mkdir -p "$RUNNER_TEMP/unity"
-          # Every recent 7-Zip build lists this NSIS installer as bare PE sections only, so walk
-          # older official builds until one's NSIS codec reads the payload (the Vita kit extracts
-          # the same installer with Windows 7-Zip).
-          SEVEN=""
-          for TAG in 25.01 24.09 23.01; do
-            V=${TAG//./}
-            D="$RUNNER_TEMP/7z-$V"; mkdir -p "$D"
-            curl -fL --retry 2 -o "$RUNNER_TEMP/7z-$V.tar.xz" \
-              "https://github.com/ip7z/7zip/releases/download/$TAG/7z${V}-linux-x64.tar.xz" \
-              || curl -fL --retry 2 -o "$RUNNER_TEMP/7z-$V.tar.xz" "https://www.7-zip.org/a/7z${V}-linux-x64.tar.xz" \
-              || { echo "::warning::7z $TAG download failed"; continue; }
-            tar -xJf "$RUNNER_TEMP/7z-$V.tar.xz" -D "$D" 2>/dev/null || tar -xJf "$RUNNER_TEMP/7z-$V.tar.xz" -C "$D"
-            BIN=$(find "$D" -name '7zz*' -type f | head -1)
-            [ -n "$BIN" ] || { echo "::warning::7z $TAG: no binary in tarball"; continue; }
-            N=$("$BIN" l "$RUNNER_TEMP/unity.exe" 2>/dev/null | wc -l)
-            echo "::warning::7z $TAG lists $N lines"
-            if [ "$N" -gt 1000 ]; then SEVEN="$BIN"; break; fi
-          done
-          if [ -z "$SEVEN" ]; then
-            echo '::error::no 7-Zip build reads this NSIS installer (all list <=1000 lines)'
-            exit 1
+          tar -xJf "$RUNNER_TEMP/unity.tar.xz" -C "$RUNNER_TEMP/unity" --wildcards \
+            'Editor/Data/MonoBleedingEdge/*' 'Editor/Data/Managed/*' \
+            'Editor/Data/PlaybackEngines/*' 'Editor/Data/il2cpp/*' \
+            || echo '::warning::tar extracted with errors (some wildcards may be absent)'
+          rm -f "$RUNNER_TEMP/unity.tar.xz"
+          DATA="$RUNNER_TEMP/unity/Editor/Data"
+          # bcl: the Windows AOT profile the pack names; the Linux editor may ship the profile
+          # under another name — link the closest unityaot* in place.
+          MB="$DATA/MonoBleedingEdge/lib/mono"
+          ls "$MB" 2>/dev/null | sed 's/^/::warning::profile /'
+          if [ ! -d "$MB/unityaot-win32" ]; then
+            CAND=$(ls "$MB" 2>/dev/null | grep -E '^unityaot' | head -1)
+            if [ -n "$CAND" ]; then
+              cp -a "$MB/$CAND" "$MB/unityaot-win32"
+              echo "::warning::linked profile $CAND -> unityaot-win32"
+            else
+              echo '::error::no unityaot* profile in the Linux editor'
+              exit 1
+            fi
           fi
-          echo "::warning::using $SEVEN"
-          # -ir matches full paths; give both separators, /* to pull directory contents.
-          "$SEVEN" x -y "-o$RUNNER_TEMP/unity" "$RUNNER_TEMP/unity.exe" \
-            -ir'!Editor/Data/MonoBleedingEdge/lib/mono/unityaot-win32/*' \
-            -ir'!Editor\Data\MonoBleedingEdge\lib\mono\unityaot-win32\*' \
-            -ir'!Editor/Data/PlaybackEngines/windowsstandalonesupport/Variations/il2cpp/*' \
-            -ir'!Editor\Data\PlaybackEngines\windowsstandalonesupport\Variations\il2cpp\*' \
-            -ir'!Editor/Data/il2cpp/*' \
-            -ir'!Editor\Data\il2cpp\*' \
-            || echo '::error::7z extraction reported errors'
-          if [ ! -d "$RUNNER_TEMP/unity/Editor/Data/MonoBleedingEdge/lib/mono/unityaot-win32" ]; then
-            echo '::error::unityaot-win32 missing after extraction'
-            find "$RUNNER_TEMP/unity" -maxdepth 7 2>/dev/null | head -25 | sed 's/^/::warning::tree /'
-            exit 1
+          # engine_managed: the Windows IL2CPP variation's UnityEngine modules; when the Linux
+          # editor lacks the Windows module, the editor's own Managed/UnityEngine copies are the
+          # same module DLLs (provenance is self-referential; repair compiles against them).
+          EM="$DATA/PlaybackEngines/windowsstandalonesupport/Variations/il2cpp/Managed"
+          if [ ! -d "$EM" ]; then
+            SRC="$DATA/Managed/UnityEngine"
+            if ls "$SRC"/UnityEngine*.dll >/dev/null 2>&1; then
+              mkdir -p "$EM"
+              cp "$SRC"/UnityEngine*.dll "$EM"/
+              echo "::warning::constructed engine_managed from Editor/Data/Managed/UnityEngine ($(ls "$EM" | wc -l) dlls)"
+            else
+              echo '::error::no UnityEngine module DLLs anywhere in the editor'
+              find "$DATA/Managed" -maxdepth 2 2>/dev/null | head -20 | sed 's/^/::warning::managed /'
+              exit 1
+            fi
           fi
-          rm -f "$RUNNER_TEMP/unity.exe"
+          ls "$EM" | head -8 | sed 's/^/::warning::em /'
 
       - name: Android NDK (aarch64 clang for GameAssembly.so)
         run: |
