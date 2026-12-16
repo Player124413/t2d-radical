@@ -196,9 +196,10 @@ calling thread (background only); work output lands in `<filesDir>/radical-work/
 engine's frame-boundary swap chain (`nativeSetSurface` → `radical_android_window`), the engine
 runs on a daemon thread when `GameImport.gameRoot` has files, and each present arrives as
 `onEngineFrame(bytes, w, h)` → `EngineFrameRenderer` (a `GameRenderer`) uploads the newest frame
-and blits it fullscreen through the existing EGL/GLES `GameView` stack — the demo scene is the
-fallback whenever there is no game. The engine-side notes (`docs/android-engine.md`) travel inside
-`android/radical-android.patch`.
+and blits it fullscreen through the existing EGL/GLES `GameView` stack. There is no demo scene:
+without the engine the screen is `BlackRenderer` (clear only) under one message naming what is
+missing (engine libs / Vulkan driver / `GameAssembly.so` for ARM), and the controls are hidden.
+The engine-side notes (`docs/android-engine.md`) travel inside `android/radical-android.patch`.
 
 **Updating the pin:** rebase the engine work in a Radical checkout, regenerate
 `android/radical-android.patch` (`git format-patch <base>..android/ndk-host --stdout`), and bump
@@ -206,9 +207,13 @@ fallback whenever there is no game. The engine-side notes (`docs/android-engine.
 
 ## What's left
 
-1. **AArch64 game code.** `dn2cpp`/the recovered pipeline target Windows x64 and Vita armv7
-   today, so `GameAssembly.so` for Android is its own task — until one exists the engine boots,
-   finds no game code and the screen stays on the demo/black path. The run loop also has no stop
+1. **AArch64 game code — the remaining big task.** `dn2cpp` (Radical's clean-room AOT, see
+   `docs/aot-runtime.md` in Radical) already compiles the game's recovered IL to
+   `GameAssembly.dll` (Windows x64), `GameAssembly.so` (Linux x64, `--arch linux-x64`) and a
+   Vita eboot (`--arch armv7`); Android needs a new `--arch android-arm64` target: NDK clang
+   instead of the host compiler, a bionic PAL beside `dn2cpp_pal_vita.cpp`, bdwgc cross-built
+   for bionic, and the same recover→repair→link stages run against the player's own files
+   (Rewind decompile, build-identity SHA-256 from the pack). The run loop also has no stop
    hook yet (`ENGINE_FRAMES` is a ~36 h budget instead).
    *Touch input is in*: `EngineInput` diffs the overlay's `InputState` into Unity KeyCode edges
    (`LeftArrow`/`RightArrow`/`UpArrow`/`DownArrow`, X, Z, Return, P — T2D's bindings from
