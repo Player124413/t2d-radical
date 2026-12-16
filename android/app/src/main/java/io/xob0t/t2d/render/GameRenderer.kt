@@ -5,7 +5,8 @@ import io.xob0t.t2d.input.InputState
 import io.xob0t.t2d.settings.RenderConfig
 
 /**
- * What the render thread drives. `DemoGameRenderer` implements it today; Radical's engine target
+ * What the render thread drives. `BlackRenderer` is the idle state, `EngineFrameRenderer` the
+ * game picture; Radical's engine target
  * (or any future scene) plugs in behind the same interface without touching the EGL/thread/input
  * machinery around it.
  *
