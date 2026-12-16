@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
+import java.io.File
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -21,7 +22,7 @@ import io.xob0t.t2d.gl.GlLog
 import io.xob0t.t2d.input.EngineInput
 import io.xob0t.t2d.input.TouchControlsView
 import io.xob0t.t2d.input.TouchLayoutStore
-import io.xob0t.t2d.render.DemoGameRenderer
+import io.xob0t.t2d.render.BlackRenderer
 import io.xob0t.t2d.render.EngineFrame
 import io.xob0t.t2d.render.EngineFrameRenderer
 import io.xob0t.t2d.render.GameView
@@ -40,6 +41,7 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
     private lateinit var gameView: GameView
     private lateinit var touchView: TouchControlsView
     private lateinit var statsView: TextView
+    private lateinit var gameMessage: TextView
     private lateinit var pauseMenu: View
     private lateinit var settings: GameSettings
     private lateinit var store: TouchLayoutStore
@@ -49,7 +51,7 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
     private var pauseOpen = false
     private var statsWanted = false
 
-    /** Engine mode: Radical renders (GameImport has files) instead of the demo scene. */
+    /** Engine mode: Radical renders — only with files, loaded libs, Vulkan and game code. */
     private val engineRenderer = EngineFrameRenderer()
     private var engineThread: Thread? = null
     private var engineMode = false
@@ -71,6 +73,7 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
         gameView = findViewById(R.id.game_view)
         touchView = findViewById(R.id.touch_view)
         statsView = findViewById(R.id.stats_view)
+        gameMessage = findViewById(R.id.game_message)
         pauseMenu = findViewById(R.id.pause_menu)
 
         gameView.listener = this
@@ -106,7 +109,8 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
         statsView.visibility = if (statsWanted) View.VISIBLE else View.GONE
         val root = GameImport.gameRoot(this)
         val vulkan = hasVulkan()
-        engineMode = root != null && NativeEngine.isLoaded && vulkan
+        val gameCode = root != null && File(root, "GameAssembly.so").exists()
+        engineMode = root != null && NativeEngine.isLoaded && vulkan && gameCode
         // The chosen GPU path (DXVK → Vulkan) cannot start without a driver: say so once instead
         // of a black screen (the ~7% of active devices without Vulkan).
         if (root != null && NativeEngine.isLoaded && !vulkan && !vulkanWarned) {
@@ -117,7 +121,19 @@ class GameActivity : AppCompatActivity(), GameView.Listener {
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
         }
-        gameView.rendererFactory = if (engineMode) ({ engineRenderer }) else ({ DemoGameRenderer() })
+        // No demo scene: when the engine cannot run, the screen stays black under one message
+        // that says why, and the controls (which would go nowhere) are hidden.
+        val blocked = when {
+            root == null -> null
+            !NativeEngine.isLoaded -> getString(R.string.engine_not_loaded)
+            !vulkan -> null // the dialog above already says it
+            !gameCode -> getString(R.string.game_code_missing)
+            else -> null
+        }
+        gameMessage.text = blocked ?: ""
+        gameMessage.visibility = if (blocked != null) View.VISIBLE else View.GONE
+        touchView.visibility = if (engineMode) View.VISIBLE else View.GONE
+        gameView.rendererFactory = if (engineMode) ({ engineRenderer }) else ({ BlackRenderer() })
         EngineInput.enabled = engineMode
         if (engineMode) NativeEngine.setFrameListener(this)
         gameView.startRendering(config, touchView.input)

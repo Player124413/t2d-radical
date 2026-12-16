@@ -30,6 +30,18 @@
         android:textSize="12sp"
         android:visibility="gone" />
 
+    <TextView
+        android:id="@+id/game_message"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_margin="32dp"
+        android:gravity="center"
+        android:lineSpacingExtra="4dp"
+        android:textColor="#E8E8E8"
+        android:textSize="16sp"
+        android:visibility="gone" />
+
     <include
         android:id="@+id/pause_menu"
         layout="@layout/view_pause_menu" />

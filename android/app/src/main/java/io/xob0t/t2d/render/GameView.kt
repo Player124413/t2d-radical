@@ -31,7 +31,7 @@ class GameView @JvmOverloads constructor(
      * presenter when GameActivity runs Radical. Read when the thread is created, so set it before
      * the first [startRendering].
      */
-    var rendererFactory: () -> GameRenderer = { DemoGameRenderer() }
+    var rendererFactory: () -> GameRenderer = { BlackRenderer() }
 
     private var thread: RenderThread? = null
 

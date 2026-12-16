@@ -30,7 +30,7 @@ import io.xob0t.t2d.settings.RenderConfig
 class RenderThread(
     private val refreshRateProvider: () -> Float,
     private val listener: Listener,
-    private val rendererFactory: () -> GameRenderer = { DemoGameRenderer() }
+    private val rendererFactory: () -> GameRenderer = { BlackRenderer() }
 ) : Thread("T2D-GL") {
 
     interface Listener {
