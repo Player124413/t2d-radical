@@ -207,14 +207,19 @@ The engine-side notes (`docs/android-engine.md`) travel inside `android/radical-
 
 ## What's left
 
-1. **AArch64 game code — the remaining big task.** `dn2cpp` (Radical's clean-room AOT, see
-   `docs/aot-runtime.md` in Radical) already compiles the game's recovered IL to
-   `GameAssembly.dll` (Windows x64), `GameAssembly.so` (Linux x64, `--arch linux-x64`) and a
-   Vita eboot (`--arch armv7`); Android needs a new `--arch android-arm64` target: NDK clang
-   instead of the host compiler, a bionic PAL beside `dn2cpp_pal_vita.cpp`, bdwgc cross-built
-   for bionic, and the same recover→repair→link stages run against the player's own files
-   (Rewind decompile, build-identity SHA-256 from the pack). The run loop also has no stop
-   hook yet (`ENGINE_FRAMES` is a ~36 h budget instead).
+1. **AArch64 game code — pipeline in place, first real run pending.** `dn2cpp` (Radical's
+   clean-room AOT, `docs/aot-runtime.md`) compiles the game's recovered IL for Windows x64,
+   Linux x64 and Vita armv7; **`--arch android-arm64` now exists** (separate patch
+   `android/recovered-android-arch.patch` on Radical's main: NDK aarch64 clang, bionic CMake
+   cross flags for the dn2cpp runtime + bdwgc, PIC) and the **`gamecode` CI job** runs the
+   whole chain on a dispatch with `game_zip_url`: pinned Rewind fork + Mono.Cecil + pinned
+   dn2cpp + Unity 6000.0.60f1's bcl/engine files + NDK, then `recovered/build.py --arch
+   android-arm64` (recover → repair → link → dn2cpp → package); `embed` ships the resulting
+   `GameAssembly.so` beside the game's files. The pack's downgrade rules and the Rewind
+   signature library are vendored here (`recovered/downgrade-rules/`,
+   `recovered/rewind-signatures/`) so CI needs no private checkout; toolchain paths stay on
+   the CLI (`--rewind/--cecil/--unity`). Build identity: the pack knows Steam build 24040403.
+   The run loop also has no stop hook yet (`ENGINE_FRAMES` is a ~36 h budget instead).
    *Touch input is in*: `EngineInput` diffs the overlay's `InputState` into Unity KeyCode edges
    (`LeftArrow`/`RightArrow`/`UpArrow`/`DownArrow`, X, Z, Return, P — T2D's bindings from
    `scripts/input/*.txt`) → `injectKey` → the engine's cross-thread queue → `begin_frame` latches

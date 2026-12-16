@@ -1,0 +1,272 @@
+From b61b5da2ccb85d254c96c6453532fff7067ab344 Mon Sep 17 00:00:00 2001
+From: Arena Agent <agent@arena.local>
+Date: Wed, 16 Dec 2026 17:47:58 +0000
+Subject: [PATCH] recovered: --arch android-arm64 (dn2cpp -> bionic
+ GameAssembly.so)
+
+The Android aarch64 target for the game-code pipeline: same dn2cpp path as
+linux-x64, with the NDK's aarch64 clang (auto-found via ANDROID_NDK_HOME/
+ANDROID_NDK_ROOT/ANDROID_SDK_ROOT/ndk or work/android-ndk-*, CC/CXX override),
+bionic CMake cross flags for the dn2cpp runtime + bdwgc, PIC, and an
+aarch64-linux-android objcache triple. GameAssembly.so packages like linux.
+---
+ tools/recovered/build.py | 125 +++++++++++++++++++++++++++++++--------
+ 1 file changed, 100 insertions(+), 25 deletions(-)
+
+diff --git a/tools/recovered/build.py b/tools/recovered/build.py
+index f6458b22..4ef09e53 100644
+--- a/tools/recovered/build.py
++++ b/tools/recovered/build.py
+@@ -1,7 +1,7 @@
+ """Builds a game's code from Rewind-recovered IL into a GameAssembly.dll (Windows) or GameAssembly.so (Linux)
+ that Radical can run on PC, or into a PS Vita VPK under Radical's engine (--arch armv7, docs/vita-game.md).
+ 
+-    python -I tools/recovered/build.py --pack <game pack> [--work <dir>] [--arch x64|x86|linux-x64|armv7]
++    python -I tools/recovered/build.py --pack <game pack> [--work <dir>] [--arch x64|x86|linux-x64|armv7|android-arm64]
+                                        [--backend il2cpp|dn2cpp] [--config Release|Master]
+                                        [--recovered <assembly>]... [stage ...]
+     python -I tools/recovered/build.py tools [--pack <game pack> | [--engine <dir>] --cecil <dll>]
+@@ -119,6 +119,7 @@ AOT_BACKENDS = ("il2cpp", "dn2cpp")  # il2cpp: Windows PC only; dn2cpp: Windows
+ DN2CPP_PC_OPT_DEFAULT = "-O1"  # x64 / linux-x64 dn2cpp dev builds; --dn2cpp-opt / RADICAL_DN2CPP_OPT override it (the Vita: --vita-opt, -O2)
+ VITA_ARCH = "armv7"  # the PS Vita target: dn2cpp only
+ LINUX_ARCH = "linux-x64"  # native Linux x86-64 ELF GameAssembly.so: dn2cpp only
++ANDROID_ARCH = "android-arm64"  # native Android aarch64 ELF GameAssembly.so (bionic, NDK): dn2cpp only
+ # The repair engine's own sources, compiled with the driver. Its RepairsMain.cs is left out: the driver picks the rules
+ # per assembly.
+ ENGINE_FILES = ("Engine", "Edit", "IL", "Support", "Expr", "KnownBits", "Patterns")
+@@ -369,7 +370,8 @@ class Paths:
+         self.dn2cpp_backend = self.backend == "dn2cpp"
+         self.vita = a.arch == VITA_ARCH
+         self.linux = a.arch == LINUX_ARCH
+-        self.ga_name = "GameAssembly.so" if self.linux else "GameAssembly.dll"
++        self.android = a.arch == ANDROID_ARCH
++        self.ga_name = "GameAssembly.so" if (self.linux or self.android) else "GameAssembly.dll"
+         self.root = WORK / "recovered"
+         self.rewind_out = self.root / "rewind"
+         self.il = self.root / "il"
+@@ -573,7 +575,7 @@ UNITY_TOOLCHAIN_KEYS = frozenset(("unitylinker", "unity_libraries", "linker_desc
+ 
+ def default_backend(arch):
+     """The AOT backend a build uses when --backend isn't given: dn2cpp on PS Vita and Linux x64, il2cpp on Windows."""
+-    return "dn2cpp" if arch in (VITA_ARCH, LINUX_ARCH) else "il2cpp"
++    return "dn2cpp" if arch in (VITA_ARCH, LINUX_ARCH, ANDROID_ARCH) else "il2cpp"
+ 
+ 
+ def stage_toolchain(p, stage):
+@@ -1505,7 +1507,7 @@ DN2CPP_LINUX_OUTPUTS = ("build/GameAssembly.so",)
+ 
+ 
+ def dn2cpp_pc_outputs(p):
+-    return DN2CPP_LINUX_OUTPUTS if p.linux else DN2CPP_PC_OUTPUTS
++    return DN2CPP_LINUX_OUTPUTS if (p.linux or p.android) else DN2CPP_PC_OUTPUTS
+ 
+ 
+ def persistent_calls_list(p):
+@@ -1695,6 +1697,62 @@ def _verify_linux_x64_compilers(cc_exe, cxx_exe):
+             )
+ 
+ 
++def _is_android_target(machine):
++    return bool(machine) and "aarch64-linux-android" in machine
++
++
++def _find_android_ndk():
++    """The NDK root from the usual environment variables, else the newest ndk/ dir under ANDROID_HOME, else work/."""
++    for var in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"):
++        v = os.environ.get(var)
++        if v and Path(v).is_dir():
++            return Path(v).resolve()
++    home = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
++    if home:
++        ndks = sorted((Path(home) / "ndk").glob("*"), reverse=True)
++        for cand in ndks:
++            if (cand / "toolchains" / "llvm" / "prebuilt").is_dir():
++                return cand.resolve()
++    for cand in sorted((REPO.parents[1] / "work").glob("android-ndk-*") if len(REPO.parents) > 1 else (),
++                       reverse=True):
++        if (cand / "toolchains" / "llvm" / "prebuilt").is_dir():
++            return cand.resolve()
++    return None
++
++
++def _android_cxx_compiler():
++    """Returns (cc, cxx, identity) for the Android NDK's aarch64 clang, honoring explicit CC and CXX."""
++    cxx_raw = os.environ.get("CXX")
++    cc_raw = os.environ.get("CC")
++    if cxx_raw and cc_raw:
++        cxx, cc = shutil.which(cxx_raw) or cxx_raw, shutil.which(cc_raw) or cc_raw
++        return cc, cxx, f"{cc}|{_compiler_version_line(cc)};{cxx}|{_compiler_version_line(cxx)}"
++    ndk = _find_android_ndk()
++    if not ndk:
++        sys.exit(f"il2cpp (dn2cpp {ANDROID_ARCH}): no Android NDK found (set ANDROID_NDK_HOME, or CC/CXX, "
++                 f"or place an android-ndk-* folder in work/)")
++    prebuilt = next((d for d in (ndk / "toolchains" / "llvm" / "prebuilt").glob("*") if d.is_dir()), None)
++    if not prebuilt:
++        sys.exit(f"il2cpp (dn2cpp {ANDROID_ARCH}): no LLVM prebuilt toolchain under {ndk}")
++    base = prebuilt / "bin" / "aarch64-linux-android24-clang"
++    cc, cxx = str(base), str(base) + "++"
++    if not Path(cc).is_file() or not Path(cxx).is_file():
++        sys.exit(f"il2cpp (dn2cpp {ANDROID_ARCH}): {cc} not found in the NDK at {ndk}")
++    return cc, cxx, f"{cc}|{_compiler_version_line(cc)};{cxx}|{_compiler_version_line(cxx)}"
++
++
++def _verify_android_compilers(cc_exe, cxx_exe):
++    """The NDK clang pair must target Android aarch64 (the GameAssembly.so this stage links)."""
++    for label, exe in (("cc", cc_exe), ("cxx", cxx_exe)):
++        machine = _compiler_target_machine(exe)
++        if not _is_android_target(machine):
++            got = machine or "<failed to run -dumpmachine>"
++            sys.exit(
++                f"il2cpp (dn2cpp {ANDROID_ARCH}): {label} ({exe}) targets '{got}', "
++                f"expected an Android aarch64 toolchain (aarch64-linux-android*)"
++            )
++
++
+ def _pc_cxx_compiler():
+     """Returns (cc, cxx, identity) for the PC C/C++ toolchain, honoring explicit CC and CXX if set."""
+     cxx_raw = os.environ.get("CXX") or "g++"
+@@ -1737,14 +1795,19 @@ def dn2cpp_convert_vita(p, a, after):
+ 
+ 
+ def dn2cpp_build_pc(p, a, after):
+-    """x64 / linux-x64 + dn2cpp: transpiles linked assemblies to C++17 and compiles + links them with GCC +
+-    upstream MIT bdwgc into <il2cpp_out>/build/GameAssembly.<dll|so>."""
+-    if p.linux:
++    """x64 / linux-x64 / android-arm64 + dn2cpp: transpiles linked assemblies to C++17 and compiles + links them
++    with GCC (PC) or the NDK's clang (Android, bionic) + upstream MIT bdwgc into
++    <il2cpp_out>/build/GameAssembly.<dll|so>."""
++    if p.linux or p.android:
+         if sys.platform != "linux":
+-            sys.exit(f"il2cpp (dn2cpp {LINUX_ARCH}): building a native Linux GameAssembly.so requires a Linux host "
++            sys.exit(f"il2cpp (dn2cpp {p.arch}): building a native {p.arch} GameAssembly.so requires a Linux host "
+                      f"(current host: {sys.platform})")
+-        cc_exe, cxx_exe, cxx_id = _pc_cxx_compiler()
+-        _verify_linux_x64_compilers(cc_exe, cxx_exe)
++        if p.android:
++            cc_exe, cxx_exe, cxx_id = _android_cxx_compiler()
++            _verify_android_compilers(cc_exe, cxx_exe)
++        else:
++            cc_exe, cxx_exe, cxx_id = _pc_cxx_compiler()
++            _verify_linux_x64_compilers(cc_exe, cxx_exe)
+     cpp, preserve_entries = dn2cpp_transpile(p, a)
+     out = inside_work(p.il2cpp_out)
+     cpp_dir = out / "cpp"
+@@ -1760,9 +1823,9 @@ def dn2cpp_build_pc(p, a, after):
+         dn_dig = vita.dn2cpp_digest(p.dn2cpp, vita.DN2CPP_PC_PARTS)
+     except vita.Failed as e:
+         sys.exit(f"il2cpp (dn2cpp): {e}")
+-    rt_build = inside_work(p.root / ("dn2cpp-rt-linux-x64" if p.linux else "dn2cpp-rt-x64"))
++    rt_build = inside_work(p.root / f"dn2cpp-rt-{p.arch}")
+     stamp_path = rt_build / ".radical-rt-stamp.json"
+-    if not p.linux:
++    if not (p.linux or p.android):
+         cc_exe, cxx_exe, cxx_id = _pc_cxx_compiler()
+     # bdwgc is built from Radical's translation unit around it (the patch's DN2CPP_GC_SOURCE): upstream's single-file
+     # build with dn2cpp's configuration, plus the missed-barrier check (RADICAL_GC_VERIFY_BARRIERS).
+@@ -1775,7 +1838,7 @@ def dn2cpp_build_pc(p, a, after):
+         "cxx": cxx_id,
+         "gc_source": str(gc_source),
+         "zlib": True,
+-        "pic": p.linux,
++        "pic": p.linux or p.android,
+     }
+     clean_env = {k: v for k, v in os.environ.items()
+                  if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "cc", "cxx")}
+@@ -1810,8 +1873,16 @@ def dn2cpp_build_pc(p, a, after):
+             "-DDN2CPP_PCH=OFF",
+             "-DDN2CPP_MAX_STACK_FRAME=",
+         ]
+-        if p.linux:
++        if p.linux or p.android:
+             cmake_cmd.append("-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
++        if p.android:
++            # CMake's Android platform module with the NDK clang: bionic sysroot comes baked into the wrappers.
++            cmake_cmd += [
++                "-DCMAKE_SYSTEM_NAME=Android",
++                "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
++                "-DCMAKE_ANDROID_ARCH_ABI=arm64-v8a",
++                "-DCMAKE_ANDROID_PLATFORM=android-24",
++            ]
+         run(cmake_cmd, env=clean_env, out=p.arch_dir / "dn2cpp-rt-config.log")
+     run(["cmake", "--build", rt_build, "--parallel", str(build_jobs()), "--target", "dn2cpp_runtime", "dn2cpp_gc", "dn2cpp_zlib"],
+         env=clean_env, out=p.arch_dir / "dn2cpp-rt-build.log")
+@@ -1832,7 +1903,7 @@ def dn2cpp_build_pc(p, a, after):
+         "-DRADICAL_DN2CPP_BUILD_DLL", "-DRADICAL_DN2CPP_WRAP_PINVOKE",
+         "-pipe",
+     ]
+-    if p.linux:
++    if p.linux or p.android:
+         common_flags += ["-fPIC", "-DRADICAL_DN2CPP_WRAP_SYSTEM_NATIVE_RNG"]
+     else:
+         # generated.cpp can exceed COFF's 32k-section limit ("file too big").
+@@ -1841,7 +1912,7 @@ def dn2cpp_build_pc(p, a, after):
+     srcs = [
+         REPO / "runtime" / "dn2cpp" / "dn2cpp_radical.cpp",
+         REPO / "runtime" / "dn2cpp" / "dn2cpp_nrbf.cpp",
+-        *([REPO / "runtime" / "dn2cpp" / "dn2cpp_openssl_aes.cpp"] if p.linux else []),
++        *([REPO / "runtime" / "dn2cpp" / "dn2cpp_openssl_aes.cpp"] if (p.linux or p.android) else []),
+         *gen_srcs,
+     ]
+     objs = [obj_dir / (src.stem + ".o") for src in srcs]
+@@ -1856,7 +1927,8 @@ def dn2cpp_build_pc(p, a, after):
+     # record with paths by root, so another worktree takes the object when its files hash the same.
+     import objcache
+     import threading
+-    target_triple = "x86_64-linux-gnu" if p.linux else "x86_64-w64-mingw32"
++    target_triple = ("aarch64-linux-android" if p.android
++                     else "x86_64-linux-gnu" if p.linux else "x86_64-w64-mingw32")
+     flags_key = objcache.key(cxx_id, target_triple, *common_flags)
+     try:
+         cfg = vita.local_config.load()  # docs/local-config.md; vita.py loads it
+@@ -1985,7 +2057,7 @@ def dn2cpp_build_pc(p, a, after):
+     # We link outside CMake. Keep the runtime's CompressionNative_* implementation before
+     # its static zlib dependency so the linker pulls in compression only when referenced.
+     runtime_libs = [rt_build / name for name in ("libdn2cpp_runtime.a", "libdn2cpp_gc.a", "libdn2cpp_zlib.a")]
+-    if p.linux:
++    if p.linux or p.android:
+         link_cmd = [
+             cxx_exe, "-shared", "-Wl,-z,defs",
+             "-Wl,--wrap=_Z27dn2cpp_pinvoke_set_resolverPKcP12Dn2CppObjectPFlS2_P12Dn2CppStringS0_iiE",
+@@ -2636,12 +2708,14 @@ def parser():
+     ap.add_argument("--api-version", action="store_true", help="print the pipeline and run-harness API versions")
+     ap.add_argument("--pack", help="the game pack: a folder holding game-pack.json, or the file (docs/game-pack.md)")
+     ap.add_argument("--work", help="where everything is written (default: this repo's work/)")
+-    ap.add_argument("--arch", choices=["x64", "x86", LINUX_ARCH, VITA_ARCH], default="x64",
+-                    help=f"{LINUX_ARCH} is native Linux x86-64 ELF (docs/linux.md); {VITA_ARCH} is the PS Vita (docs/vita-game.md)")
++    ap.add_argument("--arch", choices=["x64", "x86", LINUX_ARCH, VITA_ARCH, ANDROID_ARCH], default="x64",
++                    help=f"{LINUX_ARCH} is native Linux x86-64 ELF (docs/linux.md); {VITA_ARCH} is the PS Vita "
++                         f"(docs/vita-game.md); {ANDROID_ARCH} is Android aarch64/bionic (NDK)")
+     ap.add_argument("--config", choices=["Release", "Master"], default="Release")
+     ap.add_argument("--backend", choices=AOT_BACKENDS, default=None,
+                     help="AOT backend: il2cpp (Unity's il2cpp.exe; Windows PC only, the default there) or dn2cpp "
+-                         f"(clean-room MIT IL-to-C++17 + bdwgc; x64, and {LINUX_ARCH}/{VITA_ARCH}'s only backend and default)")
++                         f"(clean-room MIT IL-to-C++17 + bdwgc; x64, and {LINUX_ARCH}/{VITA_ARCH}/"
++                         f"{ANDROID_ARCH}'s only backend and default)")
+     ap.add_argument("--dn2cpp", help="dn2cpp checkout root for --backend dn2cpp (default: work/dn2cpp)")
+     ap.add_argument("--dotnet", help=".NET 11 dotnet executable for --backend dn2cpp (default: work/dotnet11/dotnet)")
+     ap.add_argument("--preserve-list", action="append", default=[], metavar="FILE",
+@@ -2721,16 +2795,17 @@ def main(argv=None):
+     a.backend = a.backend or default_backend(a.arch)
+     if a.arch == VITA_ARCH and a.backend != "dn2cpp":
+         sys.exit(f"--arch {VITA_ARCH} builds with --backend dn2cpp only: the libil2cpp PS Vita track is retired")
+-    if a.arch == LINUX_ARCH and a.backend != "dn2cpp":
+-        sys.exit(f"--arch {LINUX_ARCH} builds with --backend dn2cpp only")
++    if a.arch in (LINUX_ARCH, ANDROID_ARCH) and a.backend != "dn2cpp":
++        sys.exit(f"--arch {a.arch} builds with --backend dn2cpp only")
+     if a.dn2cpp_float_semantics != "ieee32" and a.backend != "dn2cpp":
+         sys.exit("--dn2cpp-float-semantics is for --backend dn2cpp")
+     if (a.dn2cpp_float_semantics != "ieee32" and a.arch == VITA_ARCH
+             and os.environ.get("RADICAL_VITA_MONO_FLOATS_MEASURE") != "1"):
+         sys.exit(f"--dn2cpp-float-semantics {a.dn2cpp_float_semantics} is for PC parity runs, not --arch {VITA_ARCH} "
+                  "builds (RADICAL_VITA_MONO_FLOATS_MEASURE=1 allows one for a cost measurement)")
+-    if a.backend == "dn2cpp" and a.arch not in ("x64", LINUX_ARCH, VITA_ARCH):
+-        sys.exit(f"--backend dn2cpp in build.py is currently supported for --arch x64, --arch {LINUX_ARCH}, and --arch {VITA_ARCH}")
++    if a.backend == "dn2cpp" and a.arch not in ("x64", LINUX_ARCH, VITA_ARCH, ANDROID_ARCH):
++        sys.exit(f"--backend dn2cpp in build.py is currently supported for --arch x64, --arch {LINUX_ARCH}, "
++                 f"--arch {VITA_ARCH}, and --arch {ANDROID_ARCH}")
+     pack = None
+     if a.pack:
+         try:
+-- 
+2.39.5
+

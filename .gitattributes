@@ -1,4 +1,1 @@
-# Keep LF in the repo and in every worktree, whatever core.autocrlf says.
-* text=auto eol=lf
-*.png binary
-*.bin binary
+recovered/rewind-signatures/*.sig -text
