@@ -341,12 +341,13 @@ jobs:
             || echo '::error::7z reported errors extracting the Unity installer'
           if [ ! -d "$RUNNER_TEMP/unity/Editor/Data/MonoBleedingEdge/lib/mono/unityaot-win32" ]; then
             echo '::error::unityaot-win32 missing after extraction'
-            echo 'archive open + first entries:'
-            7z l "$RUNNER_TEMP/unity.exe" 2>&1 | head -12 || true
-            echo 'MonoBleedingEdge entries (either separator):'
-            7z l "$RUNNER_TEMP/unity.exe" 2>/dev/null | grep -i 'monobleeding' | head -15 || true
-            echo 'extracted tree:'
-            find "$RUNNER_TEMP/unity" -maxdepth 7 2>/dev/null | head -30 || true
+            # These lines become check-run annotations, the only channel that reaches us.
+            ls -la "$RUNNER_TEMP/unity.exe" | sed 's/^/::warning::file /'
+            file "$RUNNER_TEMP/unity.exe" | sed 's/^/::warning::type /'
+            7z l "$RUNNER_TEMP/unity.exe" 2>&1 | head -10 | sed 's/^/::warning::list /'
+            7z l "$RUNNER_TEMP/unity.exe" 2>/dev/null | grep -i 'monobleeding' | head -12 | sed 's/^/::warning::mbe /'
+            7z l "$RUNNER_TEMP/unity.exe" 2>/dev/null | grep -iE 'unityaot|PlaybackEngines' | head -12 | sed 's/^/::warning::hit /'
+            find "$RUNNER_TEMP/unity" -maxdepth 7 2>/dev/null | head -20 | sed 's/^/::warning::tree /'
             exit 1
           fi
           rm -f "$RUNNER_TEMP/unity.exe"
