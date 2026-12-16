@@ -330,17 +330,23 @@ jobs:
           curl -fL --retry 3 -w 'unity http %{http_code} %{size_download}B\n' -o "$RUNNER_TEMP/unity.exe" \
             https://download.unity3d.com/download_unity/61dfb374e36f/Windows64EditorInstaller/UnitySetup64-6000.0.60f1.exe \
             || { echo '::error::Unity editor download failed (URL or network)'; exit 1; }
-          # -ir patterns match full archive paths: a directory needs a trailing \* to pull its contents.
+          # p7zip may match NSIS paths with either separator; give both, with /* to pull contents.
           7z x -y "-o$RUNNER_TEMP/unity" "$RUNNER_TEMP/unity.exe" \
+            -ir'!Editor/Data/MonoBleedingEdge/lib/mono/unityaot-win32/*' \
             -ir'!Editor\Data\MonoBleedingEdge\lib\mono\unityaot-win32\*' \
+            -ir'!Editor/Data/PlaybackEngines/windowsstandalonesupport/Variations/il2cpp/*' \
             -ir'!Editor\Data\PlaybackEngines\windowsstandalonesupport\Variations\il2cpp\*' \
+            -ir'!Editor/Data/il2cpp/*' \
             -ir'!Editor\Data\il2cpp\*' \
             || echo '::error::7z reported errors extracting the Unity installer'
           if [ ! -d "$RUNNER_TEMP/unity/Editor/Data/MonoBleedingEdge/lib/mono/unityaot-win32" ]; then
-            echo '::error::unityaot-win32 missing after extraction; MonoBleedingEdge entries in the archive:'
-            7z l "$RUNNER_TEMP/unity.exe" | grep -i 'MonoBleedingEdge.\\*lib\\*mono' | head -20 || true
-            echo 'sample of any extracted tree:'
-            find "$RUNNER_TEMP/unity" -maxdepth 6 -type d 2>/dev/null | head -30 || true
+            echo '::error::unityaot-win32 missing after extraction'
+            echo 'archive open + first entries:'
+            7z l "$RUNNER_TEMP/unity.exe" 2>&1 | head -12 || true
+            echo 'MonoBleedingEdge entries (either separator):'
+            7z l "$RUNNER_TEMP/unity.exe" 2>/dev/null | grep -i 'monobleeding' | head -15 || true
+            echo 'extracted tree:'
+            find "$RUNNER_TEMP/unity" -maxdepth 7 2>/dev/null | head -30 || true
             exit 1
           fi
           rm -f "$RUNNER_TEMP/unity.exe"
