@@ -344,9 +344,11 @@ jobs:
             # These lines become check-run annotations, the only channel that reaches us.
             ls -la "$RUNNER_TEMP/unity.exe" | sed 's/^/::warning::file /'
             file "$RUNNER_TEMP/unity.exe" | sed 's/^/::warning::type /'
-            7z l "$RUNNER_TEMP/unity.exe" 2>&1 | head -10 | sed 's/^/::warning::list /'
-            7z l "$RUNNER_TEMP/unity.exe" 2>/dev/null | grep -i 'monobleeding' | head -12 | sed 's/^/::warning::mbe /'
-            7z l "$RUNNER_TEMP/unity.exe" 2>/dev/null | grep -iE 'unityaot|PlaybackEngines' | head -12 | sed 's/^/::warning::hit /'
+            LINES=$(7z l "$RUNNER_TEMP/unity.exe" 2>&1 | wc -l)
+            echo "::warning::list has $LINES lines"
+            7z l "$RUNNER_TEMP/unity.exe" 2>&1 | tail -30 | sed 's/^/::warning::tail /'
+            7z l -slt "$RUNNER_TEMP/unity.exe" 2>&1 | grep -E '^Path = ' | head -15 | sed 's/^/::warning::path /'
+            7z l "$RUNNER_TEMP/unity.exe" 2>&1 | grep -iE 'error|cannot|unsupported' | head -8 | sed 's/^/::warning::err /'
             find "$RUNNER_TEMP/unity" -maxdepth 7 2>/dev/null | head -20 | sed 's/^/::warning::tree /'
             exit 1
           fi
